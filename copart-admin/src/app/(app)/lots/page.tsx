@@ -969,6 +969,7 @@ function LotDrawer({
   const [data, setData] = useState<any>(null);
   const [err, setErr] = useState<string | null>(null);
   const [watchBusy, setWatchBusy] = useState(false);
+  const [lightbox, setLightbox] = useState<number | null>(null);
 
   async function toggleWatch() {
     setWatchBusy(true);
@@ -1021,7 +1022,11 @@ function LotDrawer({
     return raw
       .map((x: any) => (typeof x === "string" ? x : x?.url ?? x?.src))
       .filter(Boolean)
-      .slice(0, 24);
+      // A few lots repeat the same photo; showing it twice reads as a bug.
+      .filter((u: string, i: number, all: string[]) => all.indexOf(u) === i)
+      // Real listings top out around 36 photos; the old 24 cap silently hid
+      // some, which the lightbox counter made visible ("3 / 24" vs Images 36).
+      .slice(0, 60);
   }, [data]);
 
   const L = data?.lot;
@@ -1180,7 +1185,9 @@ function LotDrawer({
           </dl>
 
           <div className="section-title">
-            Images ({L.imageCount ?? 0})
+            {/* Use the list length so the heading and the viewer counter agree;
+                imageCount is the scraper's own tally and can disagree. */}
+            Images ({imgs.length || (L.imageCount ?? 0)})
           </div>
           {imgs.length === 0 ? (
             <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>
@@ -1189,12 +1196,13 @@ function LotDrawer({
           ) : (
             <div className="gallery">
               {imgs.map((u, i) => (
-                <a
+                <button
                   key={i}
-                  href={u}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  title="Open full size"
+                  type="button"
+                  className="gallery-cell"
+                  onClick={() => setLightbox(i)}
+                  title="View larger"
+                  aria-label={`Open photo ${i + 1} of ${imgs.length}`}
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
@@ -1211,9 +1219,19 @@ function LotDrawer({
                       }
                     }}
                   />
-                </a>
+                </button>
               ))}
             </div>
+          )}
+
+          {lightbox !== null && imgs.length > 0 && (
+            <Lightbox
+              images={imgs}
+              index={lightbox}
+              title={title}
+              onIndex={setLightbox}
+              onClose={() => setLightbox(null)}
+            />
           )}
 
           {data?.bids?.length > 0 && (
@@ -1255,5 +1273,193 @@ function LotDrawer({
         </>
       )}
     </Drawer>
+  );
+}
+
+/* ---------------------------------------------------------------- lightbox */
+
+/**
+ * Full-size photo viewer for the lot drawer.
+ *
+ * The thumbnails are a 24-up grid, which is unreadable as a way to inspect a
+ * vehicle; this shows one photo large with the rest one step away.
+ */
+function Lightbox({
+  images,
+  index,
+  title,
+  onIndex,
+  onClose,
+}: {
+  images: string[];
+  index: number;
+  title: string;
+  onIndex: (i: number) => void;
+  onClose: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const restore = useRef<HTMLElement | null>(null);
+  const [zoom, setZoom] = useState(false);
+
+  const count = images.length;
+  const go = useCallback(
+    (d: number) => {
+      // Wrap around: browsing a photo set should not dead-end at either edge.
+      onIndex((index + d + count) % count);
+    },
+    [index, count, onIndex]
+  );
+
+  useEffect(() => {
+    restore.current = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus();
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function onKey(e: KeyboardEvent) {
+      // The drawer beneath also listens for Escape; stop it closing the lot
+      // when the user only meant to dismiss the photo.
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        e.stopPropagation();
+        go(1);
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        e.stopPropagation();
+        go(-1);
+      } else if (e.key === "Tab") {
+        const items = box.current?.querySelectorAll<HTMLElement>("button");
+        if (!items || items.length === 0) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (e.shiftKey && (active === first || !box.current?.contains(active))) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    }
+    // Capture phase so the drawer's handler does not act first.
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      document.body.style.overflow = prev;
+      restore.current?.focus?.();
+    };
+  }, [go, onClose]);
+
+  // A different photo is not zoomed.
+  useEffect(() => setZoom(false), [index]);
+
+  const src = images[index];
+
+  return (
+    <div
+      className="lb-backdrop"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
+      role="presentation"
+    >
+      <div
+        className="lb"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${title}, photo ${index + 1} of ${count}`}
+        ref={box}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="lb-bar">
+          <span className="lb-count">
+            {index + 1} <span className="faint">/ {count}</span>
+          </span>
+          <div style={{ flex: 1 }} />
+          <button
+            className="lb-btn"
+            onClick={() => setZoom((z) => !z)}
+            aria-pressed={zoom}
+            title={zoom ? "Fit to screen" : "Actual size"}
+          >
+            {zoom ? "Fit" : "Zoom"}
+          </button>
+          <a
+            className="lb-btn"
+            href={src}
+            target="_blank"
+            rel="noreferrer noopener"
+            title="Open original"
+          >
+            <IconExternal size={14} />
+          </a>
+          <button
+            className="lb-btn"
+            onClick={onClose}
+            aria-label="Close photos"
+            title="Close (Esc)"
+            ref={closeRef}
+          >
+            <IconX size={16} />
+          </button>
+        </div>
+
+        <div className={`lb-stage${zoom ? " zoomed" : ""}`}>
+          {count > 1 && (
+            <button
+              className="lb-nav prev"
+              onClick={() => go(-1)}
+              aria-label="Previous photo"
+              title="Previous (←)"
+            >
+              ‹
+            </button>
+          )}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            key={src}
+            src={src}
+            alt={`${title}, photo ${index + 1}`}
+            className="lb-img"
+            onClick={() => setZoom((z) => !z)}
+          />
+          {count > 1 && (
+            <button
+              className="lb-nav next"
+              onClick={() => go(1)}
+              aria-label="Next photo"
+              title="Next (→)"
+            >
+              ›
+            </button>
+          )}
+        </div>
+
+        {count > 1 && (
+          <div className="lb-strip" role="tablist" aria-label="Photos">
+            {images.map((u, i) => (
+              <button
+                key={i}
+                role="tab"
+                aria-selected={i === index}
+                className={`lb-thumb${i === index ? " on" : ""}`}
+                onClick={() => onIndex(i)}
+                title={`Photo ${i + 1}`}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={u} alt="" loading="lazy" decoding="async" />
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
