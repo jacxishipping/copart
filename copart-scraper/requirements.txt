@@ -1,0 +1,6 @@
+# Core (pick engines as needed — all installed so engine is switchable in config)
+patchright>=1.49
+playwright>=1.49
+camoufox[geoip]>=0.4
+aiohttp>=3.9
+rich>=13.0

@@ -1,0 +1,251 @@
+"""Anti-detect browser engine.
+
+Base browser layer. Configurable engine:
+  - patchright (recommended)  — patched Playwright with stealth baked in
+  - camoufox  — anti-detect Firefox (fonts, screen, math noise)
+  - vanilla playwright  — last resort with manual stealth scripts
+
+The engine is chosen by config; everything above this layer only ever
+sees a plain `page` and `context` object, so engines stay swappable.
+
+Key anti-detect properties enforced here:
+  - real Chrome / Chromium fingerprint data (not hardcoded headless values)
+  - WebGL vendor/renderer spoofed on vanilla engines
+  - consistent timezone / locale / geolocation per proxy exit
+  - no navigator.webdriver, no CDP runtime leak (patchright)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+from typing import Any, Optional
+
+from .config import BrowserEngine, Settings
+
+log = logging.getLogger("copart.browser")
+
+STEALTH_INIT_SCRIPT = r"""
+// Minimal stealth for vanilla engines (patchright/camoufox need far less).
+(() => {
+  const over = (obj, prop, value) => {
+    try {
+      Object.defineProperty(obj, prop, { get: () => value, configurable: true });
+    } catch (_) {}
+  };
+  over(navigator, 'webdriver', undefined);
+  // chrome object present in real Chrome
+  if (!window.chrome) { window.chrome = { runtime: {} }; }
+  // permissions query consistent with notifications
+  const origQuery = window.navigator.permissions && window.navigator.permissions.query;
+  if (origQuery) {
+    window.navigator.permissions.query = (p) =>
+      p && p.name === 'notifications'
+        ? Promise.resolve({ state: Notification.permission })
+        : origQuery(p);
+  }
+  // plugins / mimeTypes non-empty
+  over(navigator, 'plugins', [1, 2, 3, 4, 5]);
+  over(navigator, 'languages', ['en-US', 'en']);
+  // WebGL spoof (vendor/renderer like common Intel UHD)
+  const spoof = (proto) => {
+    const getParam = proto.getParameter;
+    proto.getParameter = function (p) {
+      if (p === 37445) return 'Intel Inc.';
+      if (p === 37446) return 'Intel Iris OpenGL Engine';
+      return getParam.apply(this, arguments);
+    };
+  };
+  try { spoof(HTMLCanvasElement.prototype.getContext('webgl').__proto__); } catch (_) {}
+  try { spoof(HTMLCanvasElement.prototype.getContext('webgl2').__proto__); } catch (_) {}
+})();
+"""
+
+
+class BrowserEngine2:
+    """Owns one persistent anti-detect browser context with fingerprint
+    consistent per proxy exit."""
+
+    def __init__(self, settings: Settings, proxy_url: Optional[str] = None):
+        self.settings = settings
+        self.proxy_url = proxy_url
+        self._pw = None
+        self._browser = None
+        self._context = None
+        self._lock = asyncio.Lock()
+        self._fp = self._pick_fingerprint()
+
+    # ------------------------------------------------------------------
+    def _pick_fingerprint(self) -> dict[str, Any]:
+        fps = self.settings.fingerprints
+        if fps:
+            return dict(random.choice(fps))
+        return {
+            "viewport": {"width": random.randint(1280, 1920), "height": random.randint(720, 1080)},
+            "locale": "en-US",
+            "timezone_id": "America/New_York",
+            "user_agent": None,  # engine default (real UA from binary)
+        }
+
+    # ------------------------------------------------------------------
+    async def start(self) -> None:
+        async with self._lock:
+            if self._browser is not None:
+                return
+            # Remote/containerized Chromium (Browserless or any CDP endpoint).
+            # Must be checked before the engine branches: when we connect to an
+            # existing browser we do not launch or proxy it ourselves.
+            if self.settings.cdp_url:
+                from playwright.async_api import async_playwright
+
+                self._pw = await async_playwright().start()
+                self._browser = await self._pw.chromium.connect_over_cdp(
+                    self.settings.cdp_url,
+                    timeout=self.settings.nav_timeout_ms,
+                )
+                log.info(
+                    "browser connected over CDP endpoint=%s",
+                    # Never log the token in the query string.
+                    self.settings.cdp_url.split("?")[0],
+                )
+                return
+            engine = self.settings.engine
+            proxy = (
+                {"server": self.proxy_url}
+                if self.proxy_url
+                else (
+                    {"server": self.settings.proxy_server}
+                    if self.settings.proxy_server
+                    else None
+                )
+            )
+            if engine is BrowserEngine.PATCHRIGHT:
+                from patchright.async_api import async_playwright
+
+                self._pw = await async_playwright().start()
+                self._browser = await self._pw.chromium.launch(
+                    headless=self.settings.headless,
+                    channel="chrome",  # real Chrome binary when installed
+                    proxy=proxy,
+                    args=["--disable-blink-features=AutomationControlled"],
+                )
+            elif engine is BrowserEngine.CAMOUFOX:
+                from camoufox.async_api import AsyncCamoufox
+
+                self._camoufox_cm = AsyncCamoufox(
+                    headless="virtual" if self.settings.headless else False,
+                    proxy=self.proxy_url or self.settings.proxy_server,
+                    geoip=True,
+                    humanize=True,
+                )
+                self._browser = await self._camoufox_cm.__aenter__()
+                self._pw = None
+            else:
+                from playwright.async_api import async_playwright
+
+                self._pw = await async_playwright().start()
+                self._browser = await self._pw.chromium.launch(
+                    headless=self.settings.headless,
+                    proxy=proxy,
+                    args=[
+                        "--disable-blink-features=AutomationControlled",
+                        "--no-sandbox",
+                    ],
+                )
+            log.info("browser started engine=%s proxy=%s", engine.value, bool(proxy))
+
+    # ------------------------------------------------------------------
+    async def context(self):
+        """Persistent storage context; survives restarts via user_data_dir
+        semantics handled by SessionManager (cookies persisted separately)."""
+        async with self._lock:
+            if self._context is None:
+                # A CDP-attached browser usually already has a default context;
+                # reusing it keeps cookies and storage consistent.
+                if self.settings.cdp_url and self._browser.contexts:
+                    self._context = self._browser.contexts[0]
+                    self._context.set_default_timeout(self.settings.nav_timeout_ms)
+                    self._context.set_default_navigation_timeout(
+                        self.settings.nav_timeout_ms
+                    )
+                    return self._context
+                kw: dict[str, Any] = {
+                    "viewport": self._fp["viewport"],
+                    "locale": self._fp.get("locale", "en-US"),
+                    "timezone_id": self._fp.get("timezone_id", "America/New_York"),
+                    "color_scheme": "light",
+                    "device_scale_factor": random.choice([1, 1, 2]),
+                }
+                if self._fp.get("user_agent"):
+                    kw["user_agent"] = self._fp["user_agent"]
+                if self.settings.engine is not BrowserEngine.CAMOUFOX:
+                    kw["java_script_enabled"] = True
+                self._context = await self._browser.new_context(**kw)
+                if self.settings.engine is BrowserEngine.VANILLA:
+                    await self._context.add_init_script(STEALTH_INIT_SCRIPT)
+                self._context.set_default_timeout(self.settings.nav_timeout_ms)
+                self._context.set_default_navigation_timeout(self.settings.nav_timeout_ms)
+            return self._context
+
+    async def new_page(self):
+        ctx = await self.context()
+        page = await ctx.new_page()
+        try:
+            await page.add_init_script(
+                "Object.defineProperty(navigator,'webdriver',{get:()=>undefined});"
+            )
+        except Exception:
+            pass
+        return page
+
+    # ------------------------------------------------------------------
+    async def stop(self) -> None:
+        async with self._lock:
+            for closer in (
+                lambda: self._context.close() if self._context else None,
+                lambda: self._browser.close() if self._browser else None,
+            ):
+                try:
+                    r = closer()
+                    if r is not None:
+                        await r
+                except Exception:
+                    pass
+            if self._pw is not None:
+                try:
+                    await self._pw.stop()
+                except Exception:
+                    pass
+            if getattr(self, "_camoufox_cm", None) is not None:
+                try:
+                    await self._camoufox_cm.__aexit__(None, None, None)
+                except Exception:
+                    pass
+            self._context = None
+            self._browser = None
+            self._pw = None
+            log.info("browser stopped")
+
+    async def restart(self) -> None:
+        await self.stop()
+        await self.start()
+
+    # ------------------------------------------------------------------
+    def export_state(self) -> Optional[dict[str, Any]]:
+        """Storage state (cookies + localStorage) for persistence."""
+        if self._context is None:
+            return None
+        try:
+            return json.loads(json.dumps(self._context.storage_state(), default=str)) if not asyncio.iscoroutinefunction(getattr(self._context, 'storage_state', None)) else None
+        except Exception:
+            return None
+
+    async def export_state_async(self) -> Optional[dict[str, Any]]:
+        if self._context is None:
+            return None
+        try:
+            return await self._context.storage_state()
+        except Exception:
+            return None

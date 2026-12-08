@@ -1,0 +1,107 @@
+# Single-VPS deployment: panel, job worker, Browserless, Postgres, and Caddy
+# (automatic HTTPS) on one host.
+#
+#   1. copy .env.production.example .env  and fill in every value
+#   2. docker compose up -d --build
+#   3. docker compose run --rm panel npx prisma db push
+#   4. docker compose run --rm panel node scripts/import-sqlite.mjs /seed/copart.db
+#   5. docker compose run --rm panel node scripts/seed-admin.mjs you@example.com 'a-long-password'
+#
+# Only Caddy publishes ports (80/443). Postgres, Browserless, and the panel are
+# reachable only inside the compose network.
+#
+# Build context is the parent directory: it must contain `admin/` (this
+# directory) and `scraper/` (the Python scraper) side by side.
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: copart
+      # No default: compose refuses to start if this is unset.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: copart
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U copart -d copart"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  browserless:
+    image: ghcr.io/browserless/chromium:latest
+    restart: unless-stopped
+    environment:
+      CONCURRENT: "${BROWSERLESS_CONCURRENT:-2}"
+      # No default: an unauthenticated Browserless is an open proxy.
+      TOKEN: ${BROWSERLESS_TOKEN:?set BROWSERLESS_TOKEN in .env}
+      MAX_MEMORY_PERCENT: "90"
+    shm_size: 1gb
+    # Not published to the host; only the worker reaches it on the network.
+    expose:
+      - "3000"
+
+  panel:
+    build:
+      context: ..
+      dockerfile: admin/Dockerfile
+      target: panel
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://copart:${POSTGRES_PASSWORD}@db:5432/copart
+      AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET in .env (32+ chars)}
+      NODE_ENV: production
+      # Next only trusts a request's host header for absolute URLs if it is
+      # listed; the panel sits behind Caddy on the public domain.
+      PORT: "3000"
+    expose:
+      - "3000"
+
+  worker:
+    build:
+      context: ..
+      dockerfile: admin/Dockerfile
+      target: worker
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      browserless:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql://copart:${POSTGRES_PASSWORD}@db:5432/copart
+      BROWSERLESS_URL: ws://browserless:3000?token=${BROWSERLESS_TOKEN}
+      SCRAPER_DIR: /app/scraper
+      SCRAPER_PYTHON: python3
+      WORKER_POLL_MS: "4000"
+    volumes:
+      - scraperdata:/app/scraper/data
+      # One-time import source (copart.db); read-only. Remove after importing.
+      - ./seed:/seed:ro
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - panel
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN in .env (e.g. admin.example.com)}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  scraperdata:
+  caddy_data:
+  caddy_config:

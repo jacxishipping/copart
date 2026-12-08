@@ -1,0 +1,225 @@
+"""Orchestrator: the single owner of a full run.
+
+Pipeline (automatic on start):
+  start browser -> verify access (challenge checkpoint) ->
+  discover all upcoming sales from the live calendar ->
+  scrape lots per yard via the Solr search API (bounded workers) ->
+  enrich key lots with lot-page detail -> persist -> export.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from typing import Optional
+
+from .browser import BrowserEngine2
+from .challenges import ChallengeSolver
+from .config import Settings
+from .fetcher import Fetcher
+from .images import ImageDownloader
+from .models import Bid, Lot, Sale
+from .proxy import ProxyRotator
+from .scraper import CopartScraper
+from .storage import Store
+
+log = logging.getLogger("copart.orchestrator")
+
+
+class Orchestrator:
+    def __init__(self, settings: Settings):
+        self.s = settings
+        self.store = Store(settings.db_path)
+        self.rotator = ProxyRotator(settings)
+        self.browser = BrowserEngine2(settings, proxy_url=self.rotator.current())
+        self.solver = ChallengeSolver(settings, self.browser, self.rotator)
+        self.fetcher = Fetcher(settings, self.browser, self.solver, self.rotator)
+        self.scraper = CopartScraper(self.fetcher, self.store, settings)
+        self.images = ImageDownloader(settings, self.fetcher)
+        self._stop = asyncio.Event()
+
+    async def stop(self) -> None:
+        self._stop.set()
+
+    # ------------------------------------------------------------------
+    async def verify_access(self) -> bool:
+        try:
+            await self.fetcher.html("https://www.copart.com/", checkpoint=True)
+            return True
+        except Exception as e:
+            log.error("access verification failed: %s", e)
+            return False
+
+    # ------------------------------------------------------------------
+    async def full_run(self) -> dict:
+        t0 = time.time()
+        await self.browser.start()
+        if not await self.verify_access():
+            raise RuntimeError("cannot reach copart.com (challenge unresolvable)")
+        self.solver.reset_budget()
+
+        # 1. discover all upcoming sales from the live calendar
+        sales = await self.scraper.discover_sales()
+        yards = sorted({s.yard_number for s in sales if s.yard_number})
+        for s in sales:
+            self.store.upsert_sale(s)
+
+        log.info("scraping %d yards from %d sales", len(yards), len(sales))
+        sem = asyncio.Semaphore(self.s.max_lot_workers)
+        done = {"yards": 0}
+
+        async def one_yard(yn: str):
+            async with sem:
+                if self._stop.is_set():
+                    return
+                try:
+                    # PHASE 1: fast catalog capture (lot list API only)
+                    lots = await self.scraper.lots_for_yard(yn)
+                    for lot in lots:
+                        self.store.upsert_lot(lot)
+                    done["yards"] += 1
+                    log.info("yard %s captured: %d lots (%d/%d yards)",
+                             yn, len(lots), done["yards"], len(yards))
+                except Exception as e:
+                    log.error("yard %s failed: %s", yn, e)
+
+        await asyncio.gather(*(one_yard(y) for y in yards))
+
+        # PHASE 2: bounded enrichment pass over stored lots (resumable)
+        if not self._stop.is_set() and self.s.enrich_details:
+            await self._enrich_pass(max_lots=self.s.enrich_max_lots)
+
+        await self.fetcher.stop()
+        await self.browser.stop()
+
+        return {
+            "sales": len(sales),
+            "yards": len(yards),
+            "yards_completed": done["yards"],
+            "lots_total": self.store.lot_count(),
+            "elapsed_s": round(time.time() - t0, 1),
+        }
+
+    async def _enrich_pass(self, max_lots: int = 2000) -> int:
+        """Enrich stored lots with the real detail APIs (bounded, resumable).
+
+        Each lot needs 3-4 requests. Concurrency is bounded by
+        enrich_workers so the site never sees a burst.
+        """
+        rows, _ = self.store._query(
+            "SELECT lot_number, sale_id, auction_date, yard, yard_state, title_type,"
+            " damage, odometer, year, make, model, trim, body_style, engine, drive,"
+            " transmission, fuel, color, keys_present, current_bid, buy_now,"
+            " retail_value, min_bid, special_bid, bid_status, sale_status,"
+            " image_count, images, vin, lot_url, extra,"
+            " condition, secondary_damage, title_state, vehicle_type, slug,"
+            " seller, cylinders, lot_description, exterior_color, interior_color"
+            " FROM lots WHERE COALESCE(detail_enriched,0)=0 LIMIT ?",
+            (max_lots,),
+        )
+        log.info("enrichment pass: %d lots queued", len(rows))
+        if not rows:
+            return 0
+
+        n = 0
+        lock = asyncio.Lock()
+        sem = asyncio.Semaphore(max(1, int(self.s.enrich_workers)))
+        done = {"i": 0}
+
+        async def one(r) -> None:
+            nonlocal n
+            ln = r[0]
+            async with sem:
+                if self._stop.is_set():
+                    return
+                try:
+                    lot = Lot(
+                        lot_number=ln, sale_id=r[1] or "",
+                        auction_date=r[2] or "", yard=r[3] or "",
+                        yard_state=r[4] or "", title_type=r[5] or "",
+                        damage=r[6] or "", odometer=r[7] or "",
+                        year=r[8] or "", make=r[9] or "", model=r[10] or "",
+                        trim=r[11] or "", body_style=r[12] or "",
+                        engine=r[13] or "", drive=r[14] or "",
+                        transmission=r[15] or "", fuel=r[16] or "",
+                        color=r[17] or "", keys_present=r[18] or "",
+                        current_bid=float(r[19] or 0), buy_now=float(r[20] or 0),
+                        retail_value=float(r[21] or 0),
+                        min_bid=float(r[22] or 0),
+                        special_bid=float(r[23] or 0),
+                        bid_status=r[24] or "", sale_status=r[25] or "",
+                        image_count=int(r[26] or 0),
+                        images=json.loads(r[27] or "[]"), vin=r[28] or "",
+                        lot_url=r[29] or f"{BASE}/lot/{ln}",
+                        extra=json.loads(r[30] or "{}"),
+                        condition=r[31] or "",
+                        secondary_damage=r[32] or "",
+                        title_state=r[33] or "",
+                        vehicle_type=r[34] or "", slug=r[35] or "",
+                        seller=r[36] or "", cylinders=r[37] or "",
+                        lot_description=r[38] or "",
+                        exterior_color=r[39] or "",
+                        interior_color=r[40] or "",
+                    )
+                    lot = await self.scraper.lot_detail(lot)
+                    if self.s.image_dl and lot.images:
+                        try:
+                            lot.extra["images_downloaded"] = \
+                                await self.images.download(lot)
+                        except Exception as e:
+                            log.debug("image dl %s: %s", ln, e)
+                    self.store.upsert_lot(lot)
+                    async with lock:
+                        n += 1
+                        done["i"] += 1
+                        if done["i"] % 100 == 0:
+                            log.info("enriched %d/%d", done["i"], len(rows))
+                    await asyncio.sleep(
+                        __import__("random").uniform(*self.s.request_delay_s))
+                except Exception as e:
+                    log.debug("enrich %s failed: %s", ln, e)
+
+        await asyncio.gather(*(one(r) for r in rows))
+        log.info("enrichment pass done: %d lots", n)
+        return n
+
+    async def incremental(self, max_yards: int | None = None) -> dict:
+        """Re-poll known yards for bid changes (cheap).
+
+        Only bid columns are written, so phase-2 enrichment is preserved.
+        """
+        await self.browser.start()
+        rows, cols = self.store._query(
+            "SELECT DISTINCT yard_number FROM sales"
+        )
+        yards = [r[0] for r in rows if r[0]]
+        if max_yards:
+            yards = yards[:max_yards]
+        t0 = time.time()
+        changed = 0
+        sem = asyncio.Semaphore(self.s.max_lot_workers)
+
+        async def one(yn: str):
+            nonlocal changed
+            async with sem:
+                try:
+                    lots = await self.scraper.lots_for_yard(yn, max_lots=500)
+                    for lot in lots:
+                        old = self.store.current_bid(lot.lot_number)
+                        if lot.current_bid > old:
+                            self.store.add_bid(Bid(
+                                lot_number=lot.lot_number, ts=lot.scraped_at,
+                                amount=lot.current_bid, bidder_type="incremental"))
+                            # bid fields only: preserves phase-2 enriched columns
+                            self.store.update_bid(lot)
+                            changed += 1
+                except Exception as e:
+                    log.warning("incremental yard %s: %s", yn, e)
+
+        await asyncio.gather(*(one(y) for y in yards))
+        await self.fetcher.stop()
+        await self.browser.stop()
+        return {"yards": len(yards), "bid_updates": changed,
+                "elapsed_s": round(time.time() - t0, 1)}

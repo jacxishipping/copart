@@ -1,0 +1,182 @@
+// Prisma schema — works on Vercel Postgres, Neon, Supabase, RDS, or local.
+// One schema, both deploy targets.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  role         String    @default("viewer") // admin | operator | viewer
+  createdAt    DateTime  @default(now())
+  lastLoginAt  DateTime?
+  sessions     Session[]
+  auditLogs    AuditLog[]
+  runs         JobRun[]
+
+  @@index([email])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  userAgent String?
+  ip        String?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model Sale {
+  id             String   @id // sale_id
+  saleDate       String?
+  yardNumber     String?
+  yardName       String?
+  state          String?
+  saleStatus     String?
+  inventoryCount Int?
+  scrapedAt      DateTime?
+  lots           Lot[]
+
+  @@index([saleDate])
+}
+
+model Lot {
+  lotNumber      String    @id
+  saleId         String?
+  auctionDate    String?
+  yard           String?
+  yardName       String?
+  yardState      String?
+  titleType      String?
+  titleState     String?
+  damage         String?
+  secondaryDamage String?
+  condition      String?
+  odometer       String?
+  year           String?
+  make           String?
+  model          String?
+  trim           String?
+  bodyStyle      String?
+  engine         String?
+  drive          String?
+  transmission   String?
+  fuel           String?
+  color          String?
+  exteriorColor  String?
+  interiorColor  String?
+  keysPresent    String?
+  currentBid     Float?
+  buyNow         Float?
+  retailValue    Float?
+  minBid         Float?
+  specialBid     Float?
+  bidStatus      String?
+  saleStatus     String?
+  imageCount     Int?
+  images         Json?
+  vin            String?
+  lotUrl         String?
+  vehicleType    String?
+  slug           String?
+  seller         String?
+  cylinders      String?
+  lotDescription String?
+  detailEnriched Int       @default(0)
+  extra          Json?
+  scrapedAt      DateTime?
+  updatedAt      DateTime  @updatedAt
+
+  sale   Sale?  @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  bids   Bid[]
+
+  @@index([auctionDate])
+  @@index([make])
+  @@index([yardState])
+  @@index([currentBid])
+  @@index([detailEnriched])
+  @@index([scrapedAt])
+}
+
+model Bid {
+  lotNumber  String
+  ts         DateTime
+  amount     Float
+  bidderType String?
+  raw        String?
+  lot        Lot      @relation(fields: [lotNumber], references: [lotNumber], onDelete: Cascade)
+
+  @@id([lotNumber, ts, amount])
+  @@index([lotNumber])
+}
+
+model Setting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+// --- Job orchestration -----------------------------------------------------
+// The panel enqueues runs; the worker (VPS/Docker/Fly) claims them.
+// On Vercel the panel is read-only for jobs unless WORKER_MODE=inline.
+
+model Job {
+  id          String   @id @default(cuid())
+  name        String   @unique // catalog | incremental | enrich
+  enabled     Boolean  @default(false)
+  cron        String?  // e.g. "0 */6 * * *"
+  config      Json?
+  lastRunAt   DateTime?
+  nextRunAt   DateTime?
+  createdAt   DateTime @default(now())
+  runs        JobRun[]
+}
+
+model JobRun {
+  id          String    @id @default(cuid())
+  jobId       String
+  jobName     String
+  status      String    @default("queued") // queued|running|success|failed|cancelled
+  trigger     String    @default("manual") // manual|cron|api
+  config      Json?
+  startedBy   String?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  exitCode    Int?
+  lotsSeen    Int?
+  lotsWritten Int?
+  message     String?
+  log         String?
+  createdAt   DateTime  @default(now())
+  job         Job       @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  user        User?     @relation(fields: [startedBy], references: [id], onDelete: SetNull)
+
+  @@index([jobId, createdAt])
+  @@index([status])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String
+  target    String?
+  detail    Json?
+  ip        String?
+  createdAt DateTime @default(now())
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([action])
+}

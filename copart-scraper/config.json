@@ -1,0 +1,28 @@
+{
+  "engine": "patchright",
+  "headless": true,
+  "nav_timeout_ms": 45000,
+  "cf_wait_ms": 20000,
+  "proxy_server": null,
+  "proxy_pool": [],
+  "rotate_proxy_every_n_requests": 120,
+  "request_delay_s": [
+    0.6,
+    2.4
+  ],
+  "sale_states": [
+    "ALL"
+  ],
+  "sale_days_ahead": 14,
+  "max_lot_workers": 4,
+  "enrich_details": true,
+  "enrich_max_lots": 2000,
+  "image_dl": false,
+  "max_retries": 4,
+  "cf_block_restarts": 6,
+  "export_json": true,
+  "export_sqlite": true,
+  "log_level": "INFO",
+  "flaresolverr_url": null,
+  "enrich_workers": 6
+}

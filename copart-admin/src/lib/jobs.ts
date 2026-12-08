@@ -1,0 +1,130 @@
+import "server-only";
+import { prisma } from "./db";
+
+/**
+ * Job names map to scraper subcommands. The worker executes these.
+ * Keeping the allowlist here (not from user input) prevents arbitrary commands.
+ */
+export const JOB_DEFS = {
+  catalog: {
+    label: "Full catalog crawl",
+    description: "Walk every sale yard and upsert all lots.",
+    cmd: ["full", "--once"],
+    timeoutMin: 240,
+  },
+  incremental: {
+    label: "Incremental refresh",
+    description: "Refresh recently-changed lots only.",
+    cmd: ["incremental", "--once"],
+    timeoutMin: 90,
+  },
+  enrich: {
+    label: "Detail enrichment",
+    description: "Fetch images, damage panels, and announcements per lot.",
+    cmd: ["enrich", "--loop"],
+    timeoutMin: 600,
+  },
+} as const;
+
+export type JobName = keyof typeof JOB_DEFS;
+
+export function isJobName(v: string): v is JobName {
+  return Object.prototype.hasOwnProperty.call(JOB_DEFS, v);
+}
+
+/** Serialise: one active run per job name. */
+export async function hasActiveRun(jobName: string) {
+  const n = await prisma.jobRun.count({
+    where: { jobName, status: { in: ["queued", "running"] } },
+  });
+  return n > 0;
+}
+
+export async function enqueue(
+  jobName: JobName,
+  opts: { trigger?: string; startedBy?: string | null; config?: unknown } = {}
+) {
+  if (await hasActiveRun(jobName)) {
+    throw new Error(`${jobName} is already queued or running.`);
+  }
+  const job = await prisma.job.upsert({
+    where: { name: jobName },
+    create: { name: jobName, enabled: false },
+    update: {},
+  });
+  return prisma.jobRun.create({
+    data: {
+      jobId: job.id,
+      jobName,
+      status: "queued",
+      trigger: opts.trigger ?? "manual",
+      startedBy: opts.startedBy ?? null,
+      config: (opts.config ?? undefined) as never,
+    },
+  });
+}
+
+export async function cancelRun(id: string, by: string) {
+  return prisma.jobRun.updateMany({
+    where: { id, status: { in: ["queued", "running"] } },
+    data: {
+      status: "cancelled",
+      finishedAt: new Date(),
+      message: `Cancelled by ${by}`,
+    },
+  });
+}
+
+export async function recentRuns(limit = 25) {
+  return prisma.jobRun.findMany({
+    orderBy: { createdAt: "desc" },
+    take: Math.min(limit, 100),
+    select: {
+      id: true,
+      jobName: true,
+      status: true,
+      trigger: true,
+      startedAt: true,
+      finishedAt: true,
+      exitCode: true,
+      lotsSeen: true,
+      lotsWritten: true,
+      message: true,
+      createdAt: true,
+      user: { select: { email: true } },
+    },
+  });
+}
+
+/** Minimal 5-field cron matcher (min hour dom mon dow), UTC. */
+export function cronMatches(expr: string, d = new Date()): boolean {
+  const parts = expr.trim().split(/\s+/);
+  if (parts.length !== 5) return false;
+
+  const field = (spec: string, val: number, min: number, max: number) => {
+    for (const piece of spec.split(",")) {
+      const [range, stepRaw] = piece.split("/");
+      const step = stepRaw ? Number(stepRaw) : 1;
+      if (!Number.isFinite(step) || step < 1) return false;
+      let lo = min;
+      let hi = max;
+      if (range !== "*") {
+        const [a, b] = range.split("-");
+        lo = Number(a);
+        hi = b === undefined ? (stepRaw ? max : lo) : Number(b);
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) return false;
+      }
+      if (val < lo || val > hi) continue;
+      if ((val - lo) % step === 0) return true;
+    }
+    return false;
+  };
+
+  return (
+    field(parts[0], d.getUTCMinutes(), 0, 59) &&
+    field(parts[1], d.getUTCHours(), 0, 23) &&
+    field(parts[2], d.getUTCDate(), 1, 31) &&
+    field(parts[3], d.getUTCMonth() + 1, 1, 12) &&
+    field(parts[4], d.getUTCDay(), 0, 6)
+  );
+}

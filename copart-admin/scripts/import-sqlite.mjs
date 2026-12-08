@@ -1,0 +1,231 @@
+#!/usr/bin/env node
+/**
+ * Import the scraper's SQLite database into Postgres.
+ *
+ *   DATABASE_URL=postgres://... node scripts/import-sqlite.mjs [path/to/copart.db]
+ *
+ * Streams in batches so a 360 MB database does not exhaust memory.
+ * Idempotent: upserts on primary keys, so re-running is safe.
+ */
+import { createRequire } from "node:module";
+import { PrismaClient } from "@prisma/client";
+
+const require = createRequire(import.meta.url);
+const Database = require("better-sqlite3");
+
+const SRC = process.argv[2] || "data/copart.db";
+const BATCH = 1000;
+
+const prisma = new PrismaClient();
+const sqlite = new Database(SRC, { readonly: true, fileMustExist: true });
+
+const num = (v) => {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+const str = (v) => {
+  if (v === null || v === undefined) return null;
+  const s = String(v).trim();
+  return s === "" ? null : s;
+};
+const dt = (v) => {
+  const s = str(v);
+  if (!s) return null;
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+const json = (v) => {
+  const s = str(v);
+  if (!s) return undefined;
+  try {
+    return JSON.parse(s);
+  } catch {
+    return undefined;
+  }
+};
+
+async function main() {
+  console.log(`source: ${SRC}`);
+
+  // --- sales ---
+  const sales = sqlite.prepare("SELECT * FROM sales").all();
+  console.log(`sales: ${sales.length}`);
+  for (let i = 0; i < sales.length; i += BATCH) {
+    const chunk = sales.slice(i, i + BATCH);
+    await prisma.$transaction(
+      chunk.map((r) =>
+        prisma.sale.upsert({
+          where: { id: String(r.sale_id) },
+          create: {
+            id: String(r.sale_id),
+            saleDate: str(r.sale_date),
+            yardNumber: str(r.yard_number),
+            yardName: str(r.yard_name),
+            state: str(r.state),
+            saleStatus: str(r.sale_status),
+            inventoryCount: num(r.inventory_count),
+            scrapedAt: dt(r.scraped_at),
+          },
+          update: {
+            saleDate: str(r.sale_date),
+            yardNumber: str(r.yard_number),
+            yardName: str(r.yard_name),
+            state: str(r.state),
+            saleStatus: str(r.sale_status),
+            inventoryCount: num(r.inventory_count),
+            scrapedAt: dt(r.scraped_at),
+          },
+        })
+      )
+    );
+    process.stdout.write(`\rsales ${Math.min(i + BATCH, sales.length)}/${sales.length}`);
+  }
+  process.stdout.write("\n");
+
+  // --- lots (streamed cursor so memory stays flat) ---
+  const total = sqlite.prepare("SELECT COUNT(*) c FROM lots").get().c;
+  console.log(`lots: ${total}`);
+
+  // Some lots carry a sale_id with no matching row in `sales`. Null those
+  // rather than fabricate sale records, so the FK stays honest.
+  const knownSales = new Set(sales.map((r) => String(r.sale_id)));
+  let orphaned = 0;
+  const saleIdFor = (v) => {
+    const s = str(v);
+    if (s === null) return null;
+    if (!knownSales.has(s)) {
+      orphaned += 1;
+      return null;
+    }
+    return s;
+  };
+
+  const stmt = sqlite.prepare("SELECT * FROM lots");
+  let done = 0;
+  let batch = [];
+
+  const flush = async () => {
+    if (!batch.length) return;
+    const rows = batch;
+    batch = [];
+    // One transaction per batch: atomic and fast.
+    await prisma.$transaction(
+      rows.map((r) => {
+        const data = {
+          saleId: saleIdFor(r.sale_id),
+          auctionDate: str(r.auction_date),
+          yard: str(r.yard),
+          yardName: str(r.yard_name),
+          yardState: str(r.yard_state),
+          titleType: str(r.title_type),
+          titleState: str(r.title_state),
+          damage: str(r.damage),
+          secondaryDamage: str(r.secondary_damage),
+          condition: str(r.condition),
+          odometer: str(r.odometer),
+          year: str(r.year),
+          make: str(r.make),
+          model: str(r.model),
+          trim: str(r.trim),
+          bodyStyle: str(r.body_style),
+          engine: str(r.engine),
+          drive: str(r.drive),
+          transmission: str(r.transmission),
+          fuel: str(r.fuel),
+          color: str(r.color),
+          exteriorColor: str(r.exterior_color),
+          interiorColor: str(r.interior_color),
+          keysPresent: str(r.keys_present),
+          currentBid: num(r.current_bid),
+          buyNow: num(r.buy_now),
+          retailValue: num(r.retail_value),
+          minBid: num(r.min_bid),
+          specialBid: num(r.special_bid),
+          bidStatus: str(r.bid_status),
+          saleStatus: str(r.sale_status),
+          imageCount: num(r.image_count),
+          images: json(r.images),
+          vin: str(r.vin),
+          lotUrl: str(r.lot_url),
+          vehicleType: str(r.vehicle_type),
+          slug: str(r.slug),
+          seller: str(r.seller),
+          cylinders: str(r.cylinders),
+          lotDescription: str(r.lot_description),
+          detailEnriched: num(r.detail_enriched) ?? 0,
+          extra: json(r.extra),
+          scrapedAt: dt(r.scraped_at),
+        };
+        return prisma.lot.upsert({
+          where: { lotNumber: String(r.lot_number) },
+          create: { lotNumber: String(r.lot_number), ...data },
+          update: data,
+        });
+      })
+    );
+    done += rows.length;
+    if (done % (BATCH * 10) === 0 || done === total) {
+      process.stdout.write(`\rlots ${done}/${total}`);
+    }
+  };
+
+  for (const row of stmt.iterate()) {
+    batch.push(row);
+    if (batch.length >= BATCH) await flush();
+  }
+  await flush();
+  process.stdout.write("\n");
+
+  console.log(
+    `lots with unresolved sale_id (set to null): ${orphaned}`
+  );
+
+  // --- bids ---
+  const bids = sqlite.prepare("SELECT COUNT(*) c FROM bids").get().c;
+  if (bids > 0) {
+    console.log(`bids: ${bids}`);
+    let bdone = 0;
+    let bb = [];
+    const flushBids = async () => {
+      if (!bb.length) return;
+      const rows = bb;
+      bb = [];
+      await prisma.bid.createMany({ data: rows, skipDuplicates: true });
+      bdone += rows.length;
+    };
+    for (const r of sqlite
+      .prepare("SELECT * FROM bids")
+      .iterate()) {
+      const ts = dt(r.ts);
+      const amount = num(r.amount);
+      if (!ts || amount === null) continue;
+      bb.push({
+        lotNumber: String(r.lot_number),
+        ts,
+        amount,
+        bidderType: str(r.bidder_type),
+        raw: str(r.raw),
+      });
+      if (bb.length >= BATCH) await flushBids();
+    }
+    await flushBids();
+    console.log(`bids imported: ${bdone}`);
+  }
+
+  const [l, s] = await Promise.all([
+    prisma.lot.count(),
+    prisma.sale.count(),
+  ]);
+  console.log(`\nverified in postgres: lots=${l} sales=${s}`);
+}
+
+main()
+  .catch((e) => {
+    console.error("\nimport failed:", e);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await prisma.$disconnect();
+    sqlite.close();
+  });

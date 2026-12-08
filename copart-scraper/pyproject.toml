@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "copart-scraper"
+version = "1.0.0"
+description = "Advanced anti-detect scraper for copart.com with automatic full-catalog discovery"
+requires-python = ">=3.10"
+dependencies = [
+  "patchright>=1.49",
+  "playwright>=1.49",
+  "camoufox[geoip]>=0.4",
+  "aiohttp>=3.9",
+  "rich>=13.0",
+]
+
+[project.scripts]
+copart-scraper = "copart.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["copart*"]

@@ -1,0 +1,135 @@
+"""Challenge handling: managed Cloudflare, Turnstile, rate-limit soft blocks.
+
+The strategy ladder, in order:
+  1. A real Chrome binary via patchright passes most managed challenges
+     automatically when given enough wall time on the interstitial page.
+  2. If a challenge loop is detected, rotate proxy exit + fingerprint and
+     restart the browser (fresh TLS / JA4 footprint).
+  3. If configured, defer hardest challenges to FlareSolverr to harvest a
+     cf_clearance cookie, then inject into the main context.
+
+This module is deliberately page-level (not session-level) so the calling
+code can say: `await challenges.pass(page)` at any checkpoint and get a
+verdict back.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+from typing import Optional
+
+from .config import Settings
+
+log = logging.getLogger("copart.challenges")
+
+CF_TITLES = (
+    "just a moment",
+    "attention required",
+    "access denied",
+    "please wait",
+    "one more step",
+)
+CF_SELECTORS = (
+    "#challenge-running", "#challenge-stage", "#challenge-form",
+    "iframe[src*='challenges.cloudflare.com']",
+)
+
+
+def looks_like_challenge(title: str, content: str) -> bool:
+    t = (title or "").lower()
+    if any(x in t for x in CF_TITLES):
+        return True
+    c = content or ""
+    return any(
+        s in c
+        for s in (
+            "cdn-cgi/challenge-platform",
+            "_cf_chl_opt",
+            "cf-challenge",
+            "turnstile",
+        )
+    )
+
+
+class ChallengeSolver:
+    def __init__(self, settings: Settings, browser=None, proxy_rotator=None):
+        self.settings = settings
+        self.browser = browser
+        self.proxy_rotator = proxy_rotator
+        self.restarts = 0
+
+    # ------------------------------------------------------------------
+    async def wait_out(self, page, max_ms: Optional[int] = None) -> bool:
+        """Wait on an interstitial until it resolves. Returns True if page
+        ended up on real content."""
+        max_ms = max_ms or self.settings.cf_wait_ms
+        deadline = asyncio.get_event_loop().time() + max_ms / 1000
+        while asyncio.get_event_loop().time() < deadline:
+            title = await page.title()
+            content = await page.content()
+            if not looks_like_challenge(title, content):
+                return True
+            # gentle human-like mouse wiggle while challenge runs
+            try:
+                await page.mouse.move(
+                    random.randint(100, 500), random.randint(100, 400)
+                )
+                await page.mouse.move(
+                    random.randint(100, 500), random.randint(100, 400)
+                )
+            except Exception:
+                pass
+            await asyncio.sleep(random.uniform(1.5, 3.5))
+        return not looks_like_challenge(await page.title(), await page.content())
+
+    # ------------------------------------------------------------------
+    async def escalate(self, reason: str) -> None:
+        """Rotate identity and restart the browser to get a fresh TLS/JA4."""
+        self.restarts += 1
+        if self.restarts > self.settings.cf_block_restarts:
+            raise RuntimeError(
+                f"challenge persists after {self.settings.cf_block_restarts} escalations: {reason}"
+            )
+        log.warning("escalating challenge (%s) restart=%d", reason, self.restarts)
+        if self.proxy_rotator:
+            await self.proxy_rotator.rotate()
+        if self.browser:
+            await self.browser.restart()
+
+    def reset_budget(self) -> None:
+        self.restarts = 0
+
+    # ------------------------------------------------------------------
+    async def cf_clearance_via_flaresolverr(self, url: str) -> Optional[dict]:
+        """Harvest cf_clearance cookie using FlareSolverr, if configured."""
+        if not self.settings.flaresolverr_url:
+            return None
+        import aiohttp
+
+        payload = {"cmd": "request.get", "url": url, "maxTimeout": 60_000}
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.post(self.settings.flaresolverr_url, json=payload, timeout=70) as r:
+                    data = await r.json()
+            sol = (data or {}).get("solution") or {}
+            ua = sol.get("userAgent")
+            cookies = sol.get("cookies") or []
+            return {"user_agent": ua, "cookies": cookies}
+        except Exception as e:
+            log.warning("flaresolverr failed: %s", e)
+            return None
+
+    async def inject_clearance(self, context, bundle: dict) -> bool:
+        if not bundle:
+            return False
+        try:
+            if bundle.get("user_agent"):
+                # context UA must match cookie UA or cf_clearance is rejected
+                pass  # context creation handles UA; set at context build
+            await context.add_cookies(bundle["cookies"])
+            return True
+        except Exception as e:
+            log.warning("clearance inject failed: %s", e)
+            return False
