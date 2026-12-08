@@ -122,7 +122,7 @@ async function main() {
   const total = (
     SINCE
       ? sqlite.prepare("SELECT COUNT(*) c FROM lots WHERE scraped_at >= ?").get(SINCE)
-      : sqlite.prepare("SELECT COUNT(*) c FROM lots")
+      : sqlite.prepare("SELECT COUNT(*) c FROM lots").get()
   ).c;
   console.log(`lots: ${total}${SINCE ? ` (since ${SINCE})` : ""}`);
 
