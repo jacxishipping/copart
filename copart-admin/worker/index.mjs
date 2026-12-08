@@ -218,7 +218,14 @@ async function runOne(run) {
   }
 
   const argv = build(run.config ?? {});
-  if (configPath) argv.unshift("--config", configPath);
+  if (configPath) {
+    // `--config` is an option of the scraper's own parser, which starts after
+    // the module name. Putting it first makes the Python interpreter claim it:
+    // "unknown option --config" and an immediate exit code 2.
+    const at = argv.indexOf("copart");
+    if (at >= 0) argv.splice(at + 1, 0, "--config", configPath);
+    else argv.unshift("--config", configPath);
+  }
 
   const env = {
     ...process.env,
