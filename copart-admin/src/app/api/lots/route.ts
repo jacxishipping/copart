@@ -11,6 +11,7 @@ const SORTABLE = new Set([
   "currentBid",
   "retailValue",
   "odometer",
+  "odometerMiles",
   "year",
   "make",
   "model",
@@ -21,6 +22,26 @@ const SORTABLE = new Set([
 ]);
 
 const PAGE_MAX = 200;
+
+/**
+ * Multi-value category filters. The client sends repeated params
+ * (?damage=FRONT%20END&damage=REAR%20END) and we OR within a facet, AND across
+ * facets -- the standard faceted-search semantics.
+ *
+ * Field names come from this map, never from the query string.
+ */
+const FACET_FIELDS = {
+  make: "make",
+  damage: "damage",
+  state: "yardState",
+  fuel: "fuel",
+  drive: "drive",
+  saleStatus: "saleStatus",
+  titleState: "titleState",
+  titleType: "titleType",
+} as const;
+
+const MAX_VALUES_PER_FACET = 40;
 
 function n(v: string | null, def: number): number {
   const x = Number(v);
@@ -52,22 +73,65 @@ export async function GET(req: Request) {
       ];
     }
 
-    const make = q.get("make");
-    if (make) where.make = { equals: make, mode: "insensitive" };
-
-    const state = q.get("state");
-    if (state) where.yardState = { equals: state, mode: "insensitive" };
-
-    const damage = q.get("damage");
-    if (damage) where.damage = { equals: damage, mode: "insensitive" };
+    // Faceted filters: repeated params, OR within a facet, AND across facets.
+    for (const [param, field] of Object.entries(FACET_FIELDS)) {
+      const vals = q
+        .getAll(param)
+        .map((v) => v.trim())
+        .filter(Boolean)
+        .slice(0, MAX_VALUES_PER_FACET);
+      if (!vals.length) continue;
+      where[field] =
+        vals.length === 1
+          ? { equals: vals[0], mode: "insensitive" }
+          : { in: vals, mode: "insensitive" };
+    }
 
     if (q.get("enriched") === "1") where.detailEnriched = 1;
+
+    // Numeric ranges. Mileage uses the parsed odometerMiles projection so the
+    // comparison is numeric rather than lexicographic on the text column.
+    const milesMin = q.get("milesMin");
+    const milesMax = q.get("milesMax");
+    if (milesMin || milesMax) {
+      const range: Record<string, number> = {};
+      const lo = Number(milesMin);
+      const hi = Number(milesMax);
+      if (Number.isFinite(lo)) range.gte = lo;
+      if (Number.isFinite(hi)) range.lte = hi;
+      if (Object.keys(range).length) where.odometerMiles = range;
+    }
+
+    const bidMin = q.get("bidMin");
+    const bidMax = q.get("bidMax");
+    if (bidMin || bidMax) {
+      const range: Record<string, number> = {};
+      const lo = Number(bidMin);
+      const hi = Number(bidMax);
+      if (Number.isFinite(lo)) range.gte = lo;
+      if (Number.isFinite(hi)) range.lte = hi;
+      if (Object.keys(range).length) where.currentBid = range;
+    }
+
+    const yearMin = q.get("yearMin");
+    const yearMax = q.get("yearMax");
+    if (yearMin || yearMax) {
+      const range: Record<string, number> = {};
+      const lo = Number(yearMin);
+      const hi = Number(yearMax);
+      if (Number.isFinite(lo)) range.gte = lo;
+      if (Number.isFinite(hi)) range.lte = hi;
+      if (Object.keys(range).length) where.year = range;
+    }
 
     const [total, rows] = await Promise.all([
       prisma.lot.count({ where }),
       prisma.lot.findMany({
         where,
-        orderBy: { [sort]: dir },
+        // Postgres sorts NULLs first on DESC, so a lot with no scraped value
+        // would outrank every real row. Push NULLs last in both directions:
+        // a missing odometer is not "the highest mileage".
+        orderBy: [{ [sort]: { sort: dir, nulls: "last" } }] as never,
         skip: (page - 1) * perPage,
         take: perPage,
         select: {
@@ -78,6 +142,7 @@ export async function GET(req: Request) {
           trim: true,
           damage: true,
           odometer: true,
+          odometerMiles: true,
           currentBid: true,
           retailValue: true,
           minBid: true,
@@ -85,6 +150,9 @@ export async function GET(req: Request) {
           yardName: true,
           yardState: true,
           titleState: true,
+          saleStatus: true,
+          fuel: true,
+          drive: true,
           imageCount: true,
           detailEnriched: true,
           vin: true,

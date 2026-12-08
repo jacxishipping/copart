@@ -59,6 +59,27 @@ const json = (v) => {
   }
 };
 
+/**
+ * Parse a scraped odometer string into an integer mile count.
+ *
+ * Copart embeds qualifiers in the same field, e.g. "0 (NOT ACTUAL)",
+ * "1 mi (EXEMPT)", "48213 mi". Stored as text, Postgres sorts these
+ * lexicographically -- "999" > "99946" -- so mileage filters and sorts were
+ * wrong. Keep the original string and add this numeric projection alongside.
+ *
+ * Anything above 10,000,000 is treated as garbage (a VIN or similar leaking
+ * into the column) and dropped rather than poisoning range filters.
+ */
+const odometerMiles = (v) => {
+  const s = str(v);
+  if (!s) return null;
+  const m = s.match(/\d[\d,]*/);
+  if (!m) return null;
+  const n = Number(m[0].replace(/,/g, ""));
+  if (!Number.isFinite(n) || n < 0 || n > 10_000_000) return null;
+  return Math.round(n);
+};
+
 async function main() {
   console.log(`source: ${SRC}`);
 
@@ -144,6 +165,7 @@ async function main() {
           secondaryDamage: str(r.secondary_damage),
           condition: str(r.condition),
           odometer: str(r.odometer),
+          odometerMiles: odometerMiles(r.odometer),
           year: str(r.year),
           make: str(r.make),
           model: str(r.model),

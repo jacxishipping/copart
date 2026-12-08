@@ -68,6 +68,7 @@ model Lot {
   secondaryDamage String?
   condition      String?
   odometer       String?
+  odometerMiles  Int?
   year           String?
   make           String?
   model          String?
@@ -111,6 +112,12 @@ model Lot {
   @@index([currentBid])
   @@index([detailEnriched])
   @@index([scrapedAt])
+  @@index([damage])
+  @@index([saleStatus])
+  @@index([fuel])
+  @@index([drive])
+  @@index([titleState])
+  @@index([odometerMiles])
 }
 
 model Bid {
