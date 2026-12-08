@@ -1,10 +1,14 @@
-{$APP_DOMAIN} {
+# Site address comes from SITE_ADDR, which deploy.sh builds from APP_DOMAIN:
+#   - a real hostname  -> "admin.example.com"  (Caddy gets an ACME cert)
+#   - a bare IP        -> "http://1.2.3.4"      (plain HTTP; LE cannot
+#                                                  issue certs for IPs)
+{$SITE_ADDR} {
 	encode zstd gzip
 
 	reverse_proxy panel:3000
 
 	header {
-		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		# HSTS only makes sense over TLS; harmless but omitted for plain HTTP.
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"

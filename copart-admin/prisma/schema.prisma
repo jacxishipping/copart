@@ -3,6 +3,9 @@
 
 generator client {
   provider = "prisma-client-js"
+  // Generate for the dev host AND Linux x64 (glibc) so the same image works
+  // locally and inside the Debian-based Docker runtime.
+  binaryTargets = ["native", "debian-openssl-3.0.x"]
 }
 
 datasource db {

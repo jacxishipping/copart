@@ -34,6 +34,11 @@ ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1
 RUN apt-get update && apt-get install -y --no-install-recommends openssl \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=nodebase /app/admin/node_modules ./node_modules
+# node_modules comes from nodebase, which runs BEFORE `prisma generate`.
+# Overlay the generated client so the panel can actually construct a
+# PrismaClient at runtime (import/seed scripts and server code).
+COPY --from=build /app/admin/node_modules/.prisma ./node_modules/.prisma
+COPY --from=build /app/admin/node_modules/@prisma ./node_modules/@prisma
 COPY --from=build /app/admin/.next ./.next
 # public/ is optional in this project; make the copy tolerant of its absence.
 RUN mkdir -p ./public
@@ -51,14 +56,25 @@ CMD ["npx", "next", "start", "-p", "3000"]
 FROM python:3.12-slim AS worker
 ENV PYTHONUNBUFFERED=1
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      nodejs npm ca-certificates \
+      ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+# Use the same Node major as the panel/build stages. Debian's apt node is v20
+# while node_modules (incl. better-sqlite3's native binding) is built against
+# node:22, which fails at runtime with ERR_DLOPEN_FAILED.
+COPY --from=nodebase /usr/local/bin/node /usr/local/bin/node
+COPY --from=nodebase /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && node -v
 WORKDIR /app
 COPY --from=pybase /usr/local/lib/python3.12/site-packages /usr/local/lib/python3.12/site-packages
 COPY --from=pybase /usr/local/bin /usr/local/bin
 COPY scraper ./scraper
 COPY admin/worker ./admin/worker
 COPY admin/prisma ./admin/prisma
+# The worker runs the importer after each scrape to push the scraper's SQLite
+# catalog into Postgres; without these the sync step cannot execute.
+COPY admin/scripts ./admin/scripts
 WORKDIR /app/admin
 COPY --from=nodebase /app/admin/node_modules ./node_modules
 COPY admin/package.json ./package.json

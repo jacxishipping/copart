@@ -6,6 +6,10 @@
  *
  * Streams in batches so a 360 MB database does not exhaust memory.
  * Idempotent: upserts on primary keys, so re-running is safe.
+ *
+ * Pass --since <ISO timestamp> to sync only rows the last scrape touched
+ * (lots.scraped_at >= since). The worker uses this after each job: a full
+ * re-import of 462k lots takes ~9 minutes, which is far too slow per run.
  */
 import { createRequire } from "node:module";
 import { PrismaClient } from "@prisma/client";
@@ -14,10 +18,20 @@ const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
 
 const SRC = process.argv[2] || "data/copart.db";
+const sinceIdx = process.argv.indexOf("--since");
+const SINCE = sinceIdx > -1 ? process.argv[sinceIdx + 1] : null;
 const BATCH = 1000;
 
 const prisma = new PrismaClient();
-const sqlite = new Database(SRC, { readonly: true, fileMustExist: true });
+// Copy the catalog to a writable temp file first: better-sqlite3 cannot open a
+// database that lives on a read-only bind mount (SQLITE_CANTOPEN), even with
+// readonly:true.
+const { copyFileSync } = await import("node:fs");
+const { tmpdir } = await import("node:os");
+const { join } = await import("node:path");
+const LOCAL = join(tmpdir(), `import-${process.pid}.db`);
+copyFileSync(SRC, LOCAL);
+const sqlite = new Database(LOCAL, { readonly: true, fileMustExist: true });
 
 const num = (v) => {
   if (v === null || v === undefined || v === "") return null;
@@ -84,8 +98,12 @@ async function main() {
   process.stdout.write("\n");
 
   // --- lots (streamed cursor so memory stays flat) ---
-  const total = sqlite.prepare("SELECT COUNT(*) c FROM lots").get().c;
-  console.log(`lots: ${total}`);
+  const total = (
+    SINCE
+      ? sqlite.prepare("SELECT COUNT(*) c FROM lots WHERE scraped_at >= ?").get(SINCE)
+      : sqlite.prepare("SELECT COUNT(*) c FROM lots")
+  ).c;
+  console.log(`lots: ${total}${SINCE ? ` (since ${SINCE})` : ""}`);
 
   // Some lots carry a sale_id with no matching row in `sales`. Null those
   // rather than fabricate sale records, so the FK stays honest.
@@ -101,7 +119,9 @@ async function main() {
     return s;
   };
 
-  const stmt = sqlite.prepare("SELECT * FROM lots");
+  const stmt = SINCE
+    ? sqlite.prepare("SELECT * FROM lots WHERE scraped_at >= ?")
+    : sqlite.prepare("SELECT * FROM lots");
   let done = 0;
   let batch = [];
 
@@ -170,7 +190,7 @@ async function main() {
     }
   };
 
-  for (const row of stmt.iterate()) {
+  for (const row of (SINCE ? stmt.iterate(SINCE) : stmt.iterate())) {
     batch.push(row);
     if (batch.length >= BATCH) await flush();
   }

@@ -21,6 +21,8 @@ build/
 
 # Data and databases
 copart-scraper/data/*.db
+copart-scraper/data/*.db-shm
+copart-scraper/data/*.db-wal
 copart-scraper/data/images/
 copart-scraper/data/state/
 copart-scraper/logs/

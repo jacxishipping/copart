@@ -60,7 +60,12 @@ async def _run_incremental(s: Settings, interval_s: int, once: bool,
     while True:
         try:
             stats = await orch.incremental(max_yards=max_yards)
-            print(json.dumps({"mode": "incremental", **stats}, indent=2))
+            # lot_count is the catalog size the run saw; the worker reads it
+            # to report progress in the admin panel.
+            print(json.dumps(
+                {"mode": "incremental", **stats,
+                 "lots_total": orch.store.lot_count()},
+                indent=2))
         except Exception as e:
             logging.getLogger("cli").error("incremental failed: %s", e)
         if once:

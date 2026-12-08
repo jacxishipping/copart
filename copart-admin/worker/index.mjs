@@ -87,9 +87,37 @@ async function flushLoop(runId, buffer) {
 
 /** Counts lines like "lots 1200/3456" to report progress. */
 function parseProgress(text) {
-  const m = [...text.matchAll(/lots\s+(\d+)\s*\/\s*(\d+)/gi)].pop();
-  if (!m) return {};
-  return { lotsWritten: Number(m[1]), lotsSeen: Number(m[2]) };
+  // Targeted sync (post-job): "lots: 37 (since 2026-...)". This is the honest
+  // number for what the run actually touched, so prefer it.
+  const sync = [...text.matchAll(/lots:\s*(\d+)\s*\(since/gi)].pop();
+  if (sync) {
+    const n = Number(sync[1]);
+    return { lotsWritten: n, lotsSeen: n };
+  }
+
+  // Full import progress: "lots 12345/462756" (last one wins).
+  const imp = [...text.matchAll(/lots\s+(\d+)\s*\/\s*(\d+)/gi)].pop();
+  if (imp) return { lotsWritten: Number(imp[1]), lotsSeen: Number(imp[2]) };
+
+  // Scraper summary (JSON on stdout). lots_total is the size of the catalog,
+  // NOT what this run changed, so never present it as rows written.
+  const j = [...text.matchAll(/\{[\s\S]*?\}/g)]
+    .map((m) => {
+      try {
+        return JSON.parse(m[0]);
+      } catch {
+        return null;
+      }
+    })
+    .filter((o) => o && ("lots_total" in o || "lots_written" in o))
+    .pop();
+  if (j) {
+    const seen = Number(j.lots_total ?? j.lots_written ?? 0);
+    if (Number.isFinite(seen)) {
+      return { lotsSeen: seen, lotsWritten: 0 };
+    }
+  }
+  return {};
 }
 
 async function runOne(run) {
@@ -128,15 +156,20 @@ async function runOne(run) {
     PYTHONUNBUFFERED: "1",
   };
 
+  // Keep the local object in step with the DB: syncToPostgres() reads
+  // run.startedAt to decide what to sync, and a null here silently degraded
+  // the targeted sync into a full 462k-lot re-import.
+  const startedAt = new Date();
   await prisma.jobRun.update({
     where: { id: run.id },
     data: {
       status: "running",
-      startedAt: new Date(),
+      startedAt,
       message: null,
       log: `${ts()} starting: ${PYTHON} ${argv.join(" ")}\n`,
     },
   });
+  run.startedAt = startedAt;
 
   console.log(`[${ts()}] run ${run.id} -> ${PYTHON} ${argv.join(" ")}`);
 
@@ -173,6 +206,13 @@ async function runOne(run) {
   buffer.alive = false;
   await flush;
 
+  // The scraper persists to its own SQLite file; Postgres is what the panel
+  // reads. Sync BEFORE the final write so the import output lands in the log
+  // the operator sees.
+  if (code === 0 && !killedByTimeout) {
+    await syncToPostgres(run, scraperDir, buffer);
+  }
+
   await prisma.jobRun.update({
     where: { id: run.id },
     data: {
@@ -195,6 +235,49 @@ async function runOne(run) {
   });
 
   console.log(`[${ts()}] run ${run.id} finished code=${code}`);
+}
+
+/**
+ * Push the scraper's SQLite catalog into Postgres so the panel sees the work.
+ * import-sqlite.mjs upserts on primary keys, so repeated runs are safe.
+ */
+async function syncToPostgres(run, scraperDir, buffer) {
+  const dbPath = path.join(scraperDir, "data", "copart.db");
+  if (!existsSync(dbPath)) {
+    appendLog(run.id, `\n${ts()} sync skipped: ${dbPath} not found\n`, buffer);
+    return;
+  }
+  // Only push rows this run touched. A full 462k-lot import takes ~9 minutes.
+  // The scraper stores scraped_at as "...123456+00:00" while JS emits
+  // "...123Z"; compared as text, "Z" sorts after "0", so an exact boundary
+  // would skip rows in the same second. A 5-minute margin costs a few
+  // redundant upserts (idempotent) and avoids missing real changes.
+  const since = run.startedAt
+    ? new Date(new Date(run.startedAt).getTime() - 5 * 60_000).toISOString()
+    : null;
+  const syncArgs = ["scripts/import-sqlite.mjs", dbPath];
+  if (since) syncArgs.push("--since", since);
+  appendLog(
+    run.id,
+    `\n${ts()} syncing ${dbPath} -> postgres${since ? ` (since ${since})` : ""}\n`,
+    buffer
+  );
+  await new Promise((resolve) => {
+    const child = spawn(process.execPath, syncArgs, {
+      cwd: "/app/admin",
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout.on("data", (b) => (out += b.toString()));
+    child.stderr.on("data", (b) => (out += b.toString()));
+    child.on("close", async (syncCode) => {
+      // Keep only the tail: import prints one progress line per 10k lots.
+      const tail = out.split("\n").filter((l) => l && !/^lots \d+000\//.test(l)).slice(-6).join("\n");
+      appendLog(run.id, `${ts()} sync exit=${syncCode}\n${tail}\n`, buffer);
+      resolve();
+    });
+  });
 }
 
 async function claim() {
@@ -229,7 +312,10 @@ async function claim() {
 async function main() {
   console.log(`[${ts()}] worker up`);
   console.log(`  scraper dir : ${path.resolve(SCRAPER_DIR)}`);
-  console.log(`  browserless : ${BROWSERLESS || "(not set — using local Chrome)"}`);
+  // Never print the bearer token: it grants CDP access to the browser.
+  console.log(
+    `  browserless : ${BROWSERLESS ? BROWSERLESS.replace(/token=[^&]*/, "token=***") : "(not set — using local Chrome)"}`
+  );
   console.log(`  poll        : ${POLL_MS}ms`);
 
   let stopping = false;

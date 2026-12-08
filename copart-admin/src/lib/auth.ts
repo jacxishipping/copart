@@ -70,7 +70,13 @@ export async function createSession(
   const store = await cookies();
   store.set(COOKIE, jwt, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    // `Secure` cookies are dropped over plain HTTP, which would silently break
+    // login on an IP-only deploy. Default stays secure-in-production; set
+    // COOKIE_SECURE=false only when serving over HTTP without TLS.
+    secure:
+      process.env.COOKIE_SECURE === "false"
+        ? false
+        : process.env.NODE_ENV === "production",
     sameSite: "lax",
     path: "/",
     maxAge: MAX_AGE_S,

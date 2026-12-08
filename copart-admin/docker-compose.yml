@@ -56,11 +56,19 @@ services:
       DATABASE_URL: postgresql://copart:${POSTGRES_PASSWORD}@db:5432/copart
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET in .env (32+ chars)}
       NODE_ENV: production
+      # Set to "false" only when the panel is served over plain HTTP (IP-only
+      # deploy, no TLS): browsers drop Secure cookies on http:// and login
+      # would silently fail. Leave unset for HTTPS.
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
       # Next only trusts a request's host header for absolute URLs if it is
       # listed; the panel sits behind Caddy on the public domain.
       PORT: "3000"
     expose:
       - "3000"
+    volumes:
+      # Catalog import source; deploy.sh runs import-sqlite.mjs in this
+      # container, so the mount is needed here too (read-only).
+      - ./seed:/seed:ro
 
   worker:
     build:
@@ -91,6 +99,9 @@ services:
       - panel
     environment:
       APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN in .env (e.g. admin.example.com)}
+      # Caddy site address, derived by deploy.sh from APP_DOMAIN. A bare IP
+      # must be prefixed with http:// or Caddy tries (and fails) to get a cert.
+      SITE_ADDR: ${SITE_ADDR:?set SITE_ADDR in .env (deploy.sh derives it)}
       ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
     ports:
       - "80:80"
