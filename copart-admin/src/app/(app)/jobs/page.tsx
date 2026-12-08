@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/shell";
 import { Alert, Drawer, EmptyState, SkeletonRows, Toast, useToast } from "@/components/ui";
-import { duration, fmtInt, stamp, tone } from "@/lib/format";
+import { ago, duration, fmtInt, stamp, tone } from "@/lib/format";
 import { IconPlay } from "@/components/icons";
 
 type Run = {
@@ -41,8 +41,16 @@ const JOBS = [
   },
 ];
 
+type Sched = {
+  name: string;
+  enabled: boolean;
+  cron: string | null;
+  lastRunAt: string | null;
+};
+
 export default function JobsPage() {
   const [runs, setRuns] = useState<Run[]>([]);
+  const [sched, setSched] = useState<Record<string, Sched>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [openRun, setOpenRun] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -52,7 +60,21 @@ export default function JobsPage() {
     try {
       const r = await fetch("/api/jobs");
       const d = await r.json();
-      if (r.ok) setRuns(d.runs);
+      if (r.ok) {
+        setRuns(d.runs);
+        // Jobs only exist once a run has been enqueued, so key on name and
+        // fall back to "never scheduled" for jobs with no row yet.
+        const map: Record<string, Sched> = {};
+        for (const j of d.jobs ?? []) {
+          map[j.name] = {
+            name: j.name,
+            enabled: Boolean(j.enabled),
+            cron: j.cron ?? null,
+            lastRunAt: j.lastRunAt ?? null,
+          };
+        }
+        setSched(map);
+      }
     } catch {
       /* polling; a missed tick is not worth an error banner */
     } finally {
@@ -142,6 +164,24 @@ export default function JobsPage() {
                 >
                   {j.desc}
                 </p>
+
+                {/* Schedule is set on the Settings page; show it here so a
+                    "why did nothing run" question answers itself. */}
+                <div className="job-sched">
+                  {sched[j.name]?.enabled && sched[j.name]?.cron ? (
+                    <>
+                      <span className="pill ok">scheduled</span>
+                      <code className="mono">{sched[j.name].cron}</code>
+                      <span className="faint">
+                        {sched[j.name].lastRunAt
+                          ? `last ${ago(sched[j.name].lastRunAt)}`
+                          : "never run"}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="faint">manual only</span>
+                  )}
+                </div>
                 <div className="row">
                   <button
                     className="btn primary sm"

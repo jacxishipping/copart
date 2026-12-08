@@ -2,7 +2,7 @@
 // One schema, both deploy targets.
 
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
   // Generate for the dev host AND Linux x64 (glibc) so the same image works
   // locally and inside the Debian-based Docker runtime.
   binaryTargets = ["native", "debian-openssl-3.0.x"]
@@ -14,15 +14,17 @@ datasource db {
 }
 
 model User {
-  id           String    @id @default(cuid())
-  email        String    @unique
-  passwordHash String
-  role         String    @default("viewer") // admin | operator | viewer
-  createdAt    DateTime  @default(now())
-  lastLoginAt  DateTime?
-  sessions     Session[]
-  auditLogs    AuditLog[]
-  runs         JobRun[]
+  id            String        @id @default(cuid())
+  email         String        @unique
+  passwordHash  String
+  role          String        @default("viewer") // admin | operator | viewer
+  createdAt     DateTime      @default(now())
+  lastLoginAt   DateTime?
+  sessions      Session[]
+  auditLogs     AuditLog[]
+  runs          JobRun[]
+  savedSearches SavedSearch[]
+  watches       Watch[]
 
   @@index([email])
 }
@@ -42,7 +44,7 @@ model Session {
 }
 
 model Sale {
-  id             String   @id // sale_id
+  id             String    @id // sale_id
   saleDate       String?
   yardNumber     String?
   yardName       String?
@@ -56,55 +58,57 @@ model Sale {
 }
 
 model Lot {
-  lotNumber      String    @id
-  saleId         String?
-  auctionDate    String?
-  yard           String?
-  yardName       String?
-  yardState      String?
-  titleType      String?
-  titleState     String?
-  damage         String?
+  lotNumber       String    @id
+  saleId          String?
+  auctionDate     String?
+  yard            String?
+  yardName        String?
+  yardState       String?
+  titleType       String?
+  titleState      String?
+  damage          String?
   secondaryDamage String?
-  condition      String?
-  odometer       String?
-  odometerMiles  Int?
-  year           String?
-  make           String?
-  model          String?
-  trim           String?
-  bodyStyle      String?
-  engine         String?
-  drive          String?
-  transmission   String?
-  fuel           String?
-  color          String?
-  exteriorColor  String?
-  interiorColor  String?
-  keysPresent    String?
-  currentBid     Float?
-  buyNow         Float?
-  retailValue    Float?
-  minBid         Float?
-  specialBid     Float?
-  bidStatus      String?
-  saleStatus     String?
-  imageCount     Int?
-  images         Json?
-  vin            String?
-  lotUrl         String?
-  vehicleType    String?
-  slug           String?
-  seller         String?
-  cylinders      String?
-  lotDescription String?
-  detailEnriched Int       @default(0)
-  extra          Json?
-  scrapedAt      DateTime?
-  updatedAt      DateTime  @updatedAt
+  condition       String?
+  odometer        String?
+  odometerMiles   Int?
+  year            String?
+  make            String?
+  model           String?
+  trim            String?
+  bodyStyle       String?
+  engine          String?
+  drive           String?
+  transmission    String?
+  fuel            String?
+  color           String?
+  exteriorColor   String?
+  interiorColor   String?
+  keysPresent     String?
+  currentBid      Float?
+  buyNow          Float?
+  retailValue     Float?
+  minBid          Float?
+  specialBid      Float?
+  bidStatus       String?
+  saleStatus      String?
+  imageCount      Int?
+  images          Json?
+  vin             String?
+  lotUrl          String?
+  vehicleType     String?
+  slug            String?
+  seller          String?
+  cylinders       String?
+  lotDescription  String?
+  detailEnriched  Int       @default(0)
+  extra           Json?
+  scrapedAt       DateTime?
+  updatedAt       DateTime  @updatedAt
 
-  sale   Sale?  @relation(fields: [saleId], references: [id], onDelete: SetNull)
-  bids   Bid[]
+  sale    Sale?      @relation(fields: [saleId], references: [id], onDelete: SetNull)
+  bids    Bid[]
+  watches Watch[]
+  prices  LotPrice[]
 
   @@index([auctionDate])
   @@index([make])
@@ -143,15 +147,15 @@ model Setting {
 // On Vercel the panel is read-only for jobs unless WORKER_MODE=inline.
 
 model Job {
-  id          String   @id @default(cuid())
-  name        String   @unique // catalog | incremental | enrich
-  enabled     Boolean  @default(false)
-  cron        String?  // e.g. "0 */6 * * *"
-  config      Json?
-  lastRunAt   DateTime?
-  nextRunAt   DateTime?
-  createdAt   DateTime @default(now())
-  runs        JobRun[]
+  id        String    @id @default(cuid())
+  name      String    @unique // catalog | incremental | enrich
+  enabled   Boolean   @default(false)
+  cron      String? // e.g. "0 */6 * * *"
+  config    Json?
+  lastRunAt DateTime?
+  nextRunAt DateTime?
+  createdAt DateTime  @default(now())
+  runs      JobRun[]
 }
 
 model JobRun {
@@ -189,4 +193,61 @@ model AuditLog {
 
   @@index([createdAt])
   @@index([action])
+}
+
+// ---------------------------------------------------------------- watchlist
+
+/**
+ * A user's saved way of hunting: a named filter set over the catalog.
+ */
+model SavedSearch {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  /**
+   * Serialised catalog query (q, facets, miles, sort) — shape owned by the UI.
+   */
+  filters   Json
+  alertsOn  Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/**
+ * Pin a lot for later; optional target price drives the "below target" flag.
+ */
+model Watch {
+  id          String   @id @default(cuid())
+  userId      String
+  lotNumber   String
+  note        String?
+  targetPrice Float?
+  createdAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  lot         Lot      @relation(fields: [lotNumber], references: [lotNumber], onDelete: Cascade)
+
+  @@unique([userId, lotNumber])
+  @@index([userId])
+  @@index([lotNumber])
+}
+
+// ------------------------------------------------------------- price history
+
+/**
+ * One row per observed price change. `currentBid` on Lot is mutable and loses
+ * history, so bids going up are otherwise invisible.
+ */
+model LotPrice {
+  id         String   @id @default(cuid())
+  lotNumber  String
+  currentBid Float
+  buyNow     Float?
+  source     String   @default("scrape") // scrape | manual
+  observedAt DateTime @default(now())
+  lot        Lot      @relation(fields: [lotNumber], references: [lotNumber], onDelete: Cascade)
+
+  @@index([lotNumber, observedAt])
 }

@@ -144,12 +144,22 @@ async function main() {
     ? sqlite.prepare("SELECT * FROM lots WHERE scraped_at >= ?")
     : sqlite.prepare("SELECT * FROM lots");
   let done = 0;
+  let pricePoints = 0;
   let batch = [];
 
   const flush = async () => {
     if (!batch.length) return;
     const rows = batch;
     batch = [];
+
+    // Bid history needs the *previous* value, which the upsert overwrites.
+    // One query for the batch, so this stays O(1) round trips, not O(lots).
+    const ids = rows.map((r) => String(r.lot_number));
+    const priorRows = await prisma.lot.findMany({
+      where: { lotNumber: { in: ids } },
+      select: { lotNumber: true, currentBid: true },
+    });
+    const prior = new Map(priorRows.map((l) => [l.lotNumber, l.currentBid]));
     // One transaction per batch: atomic and fast.
     await prisma.$transaction(
       rows.map((r) => {
@@ -206,6 +216,28 @@ async function main() {
         });
       })
     );
+    // Append a price point only when the bid actually moved, so the timeline
+    // records changes rather than one row per import run.
+    const priceRows = [];
+    for (const r of rows) {
+      const lotNumber = String(r.lot_number);
+      const bid = num(r.current_bid);
+      if (bid === null) continue;
+      const before = prior.get(lotNumber);
+      if (before === undefined || before === null || before !== bid) {
+        priceRows.push({
+          lotNumber,
+          currentBid: bid,
+          buyNow: num(r.buy_now),
+          source: "scrape",
+        });
+      }
+    }
+    if (priceRows.length) {
+      await prisma.lotPrice.createMany({ data: priceRows });
+    }
+    pricePoints += priceRows.length;
+
     done += rows.length;
     if (done % (BATCH * 10) === 0 || done === total) {
       process.stdout.write(`\rlots ${done}/${total}`);
@@ -222,6 +254,7 @@ async function main() {
   console.log(
     `lots with unresolved sale_id (set to null): ${orphaned}`
   );
+  console.log(`bid history points recorded: ${pricePoints}`);
 
   // --- bids ---
   const bids = sqlite.prepare("SELECT COUNT(*) c FROM bids").get().c;

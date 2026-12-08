@@ -1,0 +1,348 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { PageHeader } from "@/components/shell";
+import { Alert, Toast, useToast } from "@/components/ui";
+import { IconCheck } from "@/components/icons";
+
+type Job = {
+  name: string;
+  label: string;
+  enabled: boolean;
+  cron: string | null;
+  lastRunAt: string | null;
+};
+
+const NUM_FIELDS = [
+  {
+    key: "requestDelayMin",
+    label: "Request delay — min (s)",
+    hint: "Lower bound of the jitter between page requests.",
+  },
+  {
+    key: "requestDelayMax",
+    label: "Request delay — max (s)",
+    hint: "Upper bound. Should be above the minimum.",
+  },
+  {
+    key: "maxLotWorkers",
+    label: "Lot workers",
+    hint: "Concurrent lot-page fetches during a catalog crawl.",
+  },
+  {
+    key: "enrichWorkers",
+    label: "Enrichment workers",
+    hint: "Concurrent detail fetches during enrichment.",
+  },
+  {
+    key: "enrichMaxLots",
+    label: "Enrichment budget",
+    hint: "Lots enriched per run. Enrichment is resumable.",
+  },
+] as const;
+
+export default function SettingsClient({
+  isAdmin,
+  jobDefs,
+}: {
+  isAdmin: boolean;
+  jobDefs: { name: string; label: string }[];
+}) {
+  const [vals, setVals] = useState<Record<string, string>>({});
+  const [imageDownload, setImageDownload] = useState(false);
+  const [jobs, setJobs] = useState<Job[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [savingJob, setSavingJob] = useState<string | null>(null);
+  const { toast, show } = useToast();
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [sr, jr] = await Promise.all([
+        fetch("/api/settings", { cache: "no-store" }),
+        fetch("/api/jobs", { cache: "no-store" }),
+      ]);
+      const sj = await sr.json();
+      if (!sr.ok) throw new Error(sj.error ?? "Could not load settings");
+      const s = sj.settings ?? {};
+      const next: Record<string, string> = {};
+      for (const f of NUM_FIELDS) next[f.key] = s[f.key] === undefined ? "" : String(s[f.key]);
+      next.browserlessUrl = s.browserlessUrl ? String(s.browserlessUrl) : "";
+      next.proxyUrl = s.proxyUrl ? String(s.proxyUrl) : "";
+      setVals(next);
+      setImageDownload(Boolean(s.imageDownload));
+
+      const jj = await jr.json();
+      if (jr.ok) {
+        // Start from every known job, then overlay whatever the DB has, so a
+        // job that has never run still appears with an empty schedule.
+        const byName = new Map<string, Job>();
+        for (const d of jobDefs) {
+          byName.set(d.name, {
+            name: d.name,
+            label: d.label,
+            enabled: false,
+            cron: null,
+            lastRunAt: null,
+          });
+        }
+        for (const j of jj.jobs ?? []) {
+          byName.set(j.name, {
+            name: j.name,
+            label: byName.get(j.name)?.label ?? j.name,
+            enabled: Boolean(j.enabled),
+            cron: j.cron ?? null,
+            lastRunAt: j.lastRunAt ?? null,
+          });
+        }
+        setJobs([...byName.values()]);
+      }
+    } catch (e) {
+      show("err", e instanceof Error ? e.message : "error");
+    } finally {
+      setLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- show() is a fresh
+    // closure every render; depending on it would reload in an endless loop.
+  }, [jobDefs]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function saveSettings() {
+    setSavingSettings(true);
+    try {
+      const payload: Record<string, unknown> = { imageDownload };
+      for (const [k, v] of Object.entries(vals)) {
+        if (v.trim() === "") continue;
+        payload[k] = NUM_FIELDS.some((f) => f.key === k) ? Number(v) : v.trim();
+      }
+      const r = await fetch("/api/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error ?? "Could not save");
+      show("ok", `Saved ${j.updated?.length ?? 0} setting(s)`);
+    } catch (e) {
+      show("err", e instanceof Error ? e.message : "error");
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
+  async function saveJob(job: Job, patch: Partial<Job>) {
+    const merged = { ...job, ...patch };
+    setSavingJob(job.name);
+    try {
+      const r = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          job: merged.name,
+          cron: merged.cron ?? "",
+          enabled: merged.enabled,
+        }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error ?? "Could not save schedule");
+      setJobs((cur) =>
+        (cur ?? []).map((x) =>
+          x.name === merged.name ? { ...x, cron: j.job.cron, enabled: j.job.enabled } : x
+        )
+      );
+      show("ok", `${job.label}: ${j.job.enabled ? "scheduled" : "paused"}`);
+    } catch (e) {
+      show("err", e instanceof Error ? e.message : "error");
+    } finally {
+      setSavingJob(null);
+    }
+  }
+
+  return (
+    <>
+      <PageHeader
+        title="Settings"
+        sub="Throttling, enrichment budget, and job schedules — applied on the next run"
+      />
+
+      <div className="content">
+        {!isAdmin && (
+          <Alert tone="ok">
+            You can view these settings but only an admin can change them.
+          </Alert>
+        )}
+
+        {loading ? (
+          <div className="card" aria-busy="true">
+            <div className="stack">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <span key={i} className="sk w-70" style={{ height: 14 }} />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <>
+            <section className="card">
+              <h2 className="card-title">Scraper</h2>
+              <p className="card-sub">
+                Written to the run config the worker generates before each job.
+              </p>
+
+              <div className="formgrid">
+                {NUM_FIELDS.map((f) => (
+                  <label key={f.key} className="field">
+                    <span className="field-label">{f.label}</span>
+                    <input
+                      className="input"
+                      inputMode="decimal"
+                      value={vals[f.key] ?? ""}
+                      disabled={!isAdmin}
+                      onChange={(e) =>
+                        setVals((c) => ({ ...c, [f.key]: e.target.value }))
+                      }
+                    />
+                    <span className="field-hint">{f.hint}</span>
+                  </label>
+                ))}
+
+                <label className="field">
+                  <span className="field-label">Proxy URL</span>
+                  <input
+                    className="input"
+                    placeholder="http://user:pass@host:port"
+                    value={vals.proxyUrl ?? ""}
+                    disabled={!isAdmin}
+                    onChange={(e) =>
+                      setVals((c) => ({ ...c, proxyUrl: e.target.value }))
+                    }
+                  />
+                  <span className="field-hint">
+                    Leave blank to use the direct connection.
+                  </span>
+                </label>
+
+                <label className="field">
+                  <span className="field-label">Browserless URL</span>
+                  <input
+                    className="input"
+                    placeholder="wss://chrome.browserless.io?token=…"
+                    value={vals.browserlessUrl ?? ""}
+                    disabled={!isAdmin}
+                    onChange={(e) =>
+                      setVals((c) => ({ ...c, browserlessUrl: e.target.value }))
+                    }
+                  />
+                  <span className="field-hint">
+                    Remote Chromium endpoint for the scraper.
+                  </span>
+                </label>
+              </div>
+
+              <label className="checkrow">
+                <input
+                  type="checkbox"
+                  checked={imageDownload}
+                  disabled={!isAdmin}
+                  onChange={(e) => setImageDownload(e.target.checked)}
+                />
+                <span>
+                  Download lot images
+                  <em className="field-hint">
+                    Stores images on disk. Large — several GB on a full crawl.
+                  </em>
+                </span>
+              </label>
+
+              <div className="actions">
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => void saveSettings()}
+                  disabled={!isAdmin || savingSettings}
+                >
+                  <IconCheck size={15} />
+                  {savingSettings ? "Saving…" : "Save settings"}
+                </button>
+              </div>
+            </section>
+
+            <section className="card">
+              <h2 className="card-title">Schedule</h2>
+              <p className="card-sub">
+                Five-field cron in UTC. The worker evaluates these every minute.
+              </p>
+
+              {jobs === null || jobs.length === 0 ? (
+                <p className="faint">No jobs registered yet.</p>
+              ) : (
+                <div className="tablecard">
+                  <div className="tablescroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Job</th>
+                          <th style={{ width: "200px" }}>Cron (UTC)</th>
+                          <th style={{ width: "110px" }}>Enabled</th>
+                          <th style={{ width: "140px" }}>Last run</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {jobs.map((j) => (
+                          <tr key={j.name}>
+                            <td>
+                              <div className="cellmain">{j.label}</div>
+                              <div className="cellsub mono">{j.name}</div>
+                            </td>
+                            <td>
+                              <input
+                                className="input mono"
+                                placeholder="0 */6 * * *"
+                                value={j.cron ?? ""}
+                                disabled={!isAdmin || savingJob === j.name}
+                                onChange={(e) =>
+                                  setJobs((cur) =>
+                                    (cur ?? []).map((x) =>
+                                      x.name === j.name
+                                        ? { ...x, cron: e.target.value }
+                                        : x
+                                    )
+                                  )
+                                }
+                                onBlur={() => void saveJob(j, {})}
+                              />
+                            </td>
+                            <td>
+                              <label className="switch">
+                                <input
+                                  type="checkbox"
+                                  checked={j.enabled}
+                                  disabled={!isAdmin || savingJob === j.name}
+                                  onChange={(e) =>
+                                    void saveJob(j, { enabled: e.target.checked })
+                                  }
+                                />
+                                <span>{j.enabled ? "On" : "Off"}</span>
+                              </label>
+                            </td>
+                            <td className="faint">
+                              {j.lastRunAt ? new Date(j.lastRunAt).toLocaleString() : "never"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </section>
+          </>
+        )}
+      </div>
+      <Toast toast={toast} />
+    </>
+  );
+}

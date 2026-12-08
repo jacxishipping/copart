@@ -12,7 +12,7 @@
  * panel, pointed at the same DATABASE_URL.
  */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
 
@@ -120,6 +120,66 @@ function parseProgress(text) {
   return {};
 }
 
+/**
+ * Settings are stored in Postgres but the scraper only reads config.json and
+ * BROWSERLESS_URL. Without this the settings UI was decorative: writes landed
+ * in a table nothing read. Materialise a per-run config so they take effect.
+ */
+const SETTING_KEYS = [
+  "proxyUrl",
+  "requestDelayMin",
+  "requestDelayMax",
+  "maxLotWorkers",
+  "enrichWorkers",
+  "enrichMaxLots",
+  "imageDownload",
+];
+
+async function readSettings() {
+  const rows = await prisma.setting.findMany({
+    where: { key: { in: SETTING_KEYS } },
+  });
+  const out = {};
+  for (const r of rows) out[r.key] = r.value;
+  return out;
+}
+
+/** Build a config.json for this run by overlaying DB settings on the base file. */
+function writeRunConfig(scraperDir, settings) {
+  const basePath = path.join(scraperDir, "config.json");
+  let base = {};
+  try {
+    base = JSON.parse(readFileSync(basePath, "utf8"));
+  } catch {
+    // Missing or malformed base config: start from the scraper's own defaults.
+    base = {};
+  }
+
+  if (typeof settings.proxyUrl === "string" && settings.proxyUrl) {
+    base.proxy_server = settings.proxyUrl;
+  }
+  const dMin = Number(settings.requestDelayMin);
+  const dMax = Number(settings.requestDelayMax);
+  if (Number.isFinite(dMin) && Number.isFinite(dMax) && dMax >= dMin && dMax > 0) {
+    base.request_delay_s = [dMin, dMax];
+  }
+  const mlw = Number(settings.maxLotWorkers);
+  if (Number.isFinite(mlw) && mlw > 0) base.max_lot_workers = Math.min(mlw, 32);
+  const ew = Number(settings.enrichWorkers);
+  if (Number.isFinite(ew) && ew > 0) base.enrich_workers = Math.min(ew, 32);
+  const eml = Number(settings.enrichMaxLots);
+  if (Number.isFinite(eml) && eml > 0) base.enrich_max_lots = Math.min(eml, 500000);
+  if (typeof settings.imageDownload === "boolean") {
+    base.image_dl = settings.imageDownload;
+  }
+
+  const dir = path.join(scraperDir, "data", "run-configs");
+  mkdirSync(dir, { recursive: true });
+  const outPath = path.join(dir, "config.json");
+  writeFileSync(outPath, JSON.stringify(base, null, 2), "utf8");
+  return outPath;
+}
+
 async function runOne(run) {
   const jobName = run.jobName;
   const build = JOBS[jobName];
@@ -148,7 +208,18 @@ async function runOne(run) {
     return;
   }
 
+  // Settings are per-run, so the config file is regenerated each time.
+  let configPath = null;
+  try {
+    const settings = await readSettings();
+    configPath = writeRunConfig(scraperDir, settings);
+  } catch (e) {
+    console.error(`[${ts()}] could not build run config:`, e.message);
+  }
+
   const argv = build(run.config ?? {});
+  if (configPath) argv.unshift("--config", configPath);
+
   const env = {
     ...process.env,
     // The scraper honours these for headless/CDP mode.
@@ -280,6 +351,87 @@ async function syncToPostgres(run, scraperDir, buffer) {
   });
 }
 
+/**
+ * Minimal 5-field cron matcher (min hour dom mon dow), UTC.
+ * Mirrors lib/jobs.ts so the panel and worker agree on what an expression means.
+ */
+function cronField(spec, val, min, max) {
+  for (const piece of String(spec).split(",")) {
+    const [range, stepRaw] = piece.split("/");
+    const step = stepRaw ? Number(stepRaw) : 1;
+    if (!Number.isFinite(step) || step < 1) return false;
+    let lo = min;
+    let hi = max;
+    if (range !== "*") {
+      const [a, b] = range.split("-");
+      lo = Number(a);
+      hi = b === undefined ? (stepRaw ? max : lo) : Number(b);
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return false;
+    }
+    if (val < lo || val > hi) continue;
+    if ((val - lo) % step === 0) return true;
+  }
+  return false;
+}
+
+function cronMatches(expr, d = new Date()) {
+  const parts = String(expr || "").trim().split(/\s+/);
+  if (parts.length !== 5) return false;
+  return (
+    cronField(parts[0], d.getUTCMinutes(), 0, 59) &&
+    cronField(parts[1], d.getUTCHours(), 0, 23) &&
+    cronField(parts[2], d.getUTCDate(), 1, 31) &&
+    cronField(parts[3], d.getUTCMonth() + 1, 1, 12) &&
+    cronField(parts[4], d.getUTCDay(), 0, 6)
+  );
+}
+
+/**
+ * Nothing ticked the schedule before this: Job.cron existed, cronMatches()
+ * existed, and no caller ever invoked it, so scheduled jobs never ran and
+ * JobRun stayed empty. Runs once a minute, records cron-triggered JobRuns.
+ */
+let lastCronMinute = null;
+
+async function scheduleDue() {
+  const now = new Date();
+  const minuteKey = now.toISOString().slice(0, 16);
+  if (lastCronMinute === minuteKey) return 0;
+  lastCronMinute = minuteKey;
+
+  const jobs = await prisma.job.findMany({
+    where: { enabled: true, cron: { not: null } },
+  });
+  let queued = 0;
+  for (const job of jobs) {
+    if (!job.cron || !cronMatches(job.cron, now)) continue;
+    // Serialise: never stack a second run behind an active one.
+    const active = await prisma.jobRun.count({
+      where: { jobName: job.name, status: { in: ["queued", "running"] } },
+    });
+    if (active > 0) {
+      console.log(`[${ts()}] cron ${job.name} skipped: already active`);
+      continue;
+    }
+    await prisma.jobRun.create({
+      data: {
+        jobId: job.id,
+        jobName: job.name,
+        status: "queued",
+        trigger: "cron",
+        config: (job.config ?? undefined) || undefined,
+      },
+    });
+    await prisma.job.update({
+      where: { id: job.id },
+      data: { lastRunAt: now },
+    });
+    queued += 1;
+    console.log(`[${ts()}] cron queued ${job.name} (${job.cron})`);
+  }
+  return queued;
+}
+
 async function claim() {
   // Recover runs whose worker died mid-flight.
   const stale = await prisma.jobRun.findMany({
@@ -317,6 +469,7 @@ async function main() {
     `  browserless : ${BROWSERLESS ? BROWSERLESS.replace(/token=[^&]*/, "token=***") : "(not set — using local Chrome)"}`
   );
   console.log(`  poll        : ${POLL_MS}ms`);
+  console.log(`  scheduler   : cron evaluator active (UTC)`);
 
   let stopping = false;
   const stop = () => {
@@ -328,6 +481,8 @@ async function main() {
 
   while (!stopping) {
     try {
+      // Check the schedule first so a due job is queued before claiming.
+      await scheduleDue();
       const did = await claim();
       if (!did) await new Promise((r) => setTimeout(r, POLL_MS));
     } catch (e) {

@@ -1,15 +1,19 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   IconArrowDown,
   IconArrowUp,
   IconCheck,
+  IconDownload,
   IconExternal,
   IconSearch,
+  IconStar,
   IconX,
 } from "@/components/icons";
 import { Alert, Drawer, EmptyState, SkeletonRows } from "@/components/ui";
 import { ago, fmtInt, money, orDash, stamp } from "@/lib/format";
+import { FACET_FIELDS } from "@/lib/lot-fields";
 
 type Row = {
   lotNumber: string;
@@ -31,6 +35,7 @@ type Row = {
   fuel: string | null;
   drive: string | null;
   imageCount: number | null;
+  images: unknown;
   detailEnriched: number;
   vin: string | null;
   lotUrl: string | null;
@@ -45,6 +50,7 @@ const COLS: {
   num?: boolean;
   width?: string;
 }[] = [
+  { key: "thumb", label: "", width: "56px" },
   { key: "lotNumber", label: "Lot", width: "112px" },
   { key: "auctionDate", label: "Auction", width: "104px" },
   { key: "year", label: "Year", width: "68px" },
@@ -69,6 +75,35 @@ const FACET_SECTIONS: { key: string; label: string; limit: number }[] = [
 
 /** Selected facet values, e.g. { damage: ["FRONT END"] }. */
 type Sel = Record<string, string[]>;
+
+/** Copart CDN URLs expire, so a broken image is expected, not exceptional. */
+function Thumb({ images, alt }: { images: unknown; alt: string }) {
+  const url = useMemo(() => {
+    if (!Array.isArray(images)) return null;
+    const first = images.find((x) => typeof x === "string" || x?.url || x?.src);
+    if (!first) return null;
+    return typeof first === "string" ? first : first?.url ?? first?.src ?? null;
+  }, [images]);
+
+  const [failed, setFailed] = useState(false);
+  if (!url || failed) {
+    return (
+      <span className="thumb thumb-empty" aria-hidden="true">
+        <IconX size={12} />
+      </span>
+    );
+  }
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      className="thumb"
+      src={url}
+      alt={alt}
+      loading="lazy"
+      onError={() => setFailed(true)}
+    />
+  );
+}
 
 export default function CatalogPage() {
   const [rows, setRows] = useState<Row[]>([]);
@@ -97,7 +132,40 @@ export default function CatalogPage() {
   const [mileageBands, setMileageBands] = useState<MileageBand[]>([]);
   const [showAll, setShowAll] = useState<Record<string, boolean>>({});
 
+  const [saved, setSaved] = useState<
+    { id: string; name: string; filters: Record<string, string | string[]> }[]
+  >([]);
+  const [savingName, setSavingName] = useState<string | null>(null);
+
   const searchRef = useRef<HTMLInputElement>(null);
+
+  // Deep links: /lots?lot=123 opens that lot, so a specific car is shareable.
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const linkedLot = searchParams.get("lot");
+
+  useEffect(() => {
+    if (linkedLot) setSelLot(linkedLot);
+  }, [linkedLot]);
+
+  // Keep the URL in step with the open drawer without a full navigation.
+  const openLot = useCallback(
+    (lotNumber: string) => {
+      setSelLot(lotNumber);
+      const next = new URLSearchParams(searchParams.toString());
+      next.set("lot", lotNumber);
+      router.replace(`/lots?${next.toString()}`, { scroll: false });
+    },
+    [router, searchParams]
+  );
+
+  const closeLot = useCallback(() => {
+    setSelLot(null);
+    const next = new URLSearchParams(searchParams.toString());
+    next.delete("lot");
+    const qs = next.toString();
+    router.replace(qs ? `/lots?${qs}` : "/lots", { scroll: false });
+  }, [router, searchParams]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -135,6 +203,19 @@ export default function CatalogPage() {
     })();
   }, []);
 
+  useEffect(() => {
+    void (async () => {
+      try {
+        const r = await fetch("/api/searches", { cache: "no-store" });
+        if (!r.ok) return;
+        const d = await r.json();
+        setSaved(d.searches ?? []);
+      } catch {
+        /* saved searches are a convenience; the table still works without them */
+      }
+    })();
+  }, []);
+
   const activeCount = useMemo(
     () =>
       Object.values(sel).reduce((n, v) => n + v.length, 0) +
@@ -143,15 +224,9 @@ export default function CatalogPage() {
     [sel, miles, bid]
   );
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setErr(null);
-    const u = new URLSearchParams({
-      page: String(page),
-      perPage: "50",
-      sort,
-      dir,
-    });
+  /** Every active filter as query params, minus pagination. */
+  const filterParams = useCallback(() => {
+    const u = new URLSearchParams({ sort, dir });
     if (debouncedQ) u.set("q", debouncedQ);
     if (enrichedOnly) u.set("enriched", "1");
     for (const [k, vals] of Object.entries(sel)) {
@@ -161,6 +236,15 @@ export default function CatalogPage() {
     if (miles.max) u.set("milesMax", miles.max);
     if (bid.min) u.set("bidMin", bid.min);
     if (bid.max) u.set("bidMax", bid.max);
+    return u;
+  }, [sort, dir, debouncedQ, enrichedOnly, sel, miles, bid]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setErr(null);
+    const u = filterParams();
+    u.set("page", String(page));
+    u.set("perPage", "50");
     try {
       const r = await fetch(`/api/lots?${u}`);
       const d = await r.json();
@@ -173,7 +257,84 @@ export default function CatalogPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, sort, dir, debouncedQ, enrichedOnly, sel, miles, bid]);
+  }, [page, filterParams]);
+
+  /** Same filters as the table, so an export matches what is on screen. */
+  /** Serialise current filters to the flat object the API stores. */
+  function currentFilters() {
+    const out: Record<string, string | string[]> = {};
+    for (const [k, v] of filterParams().entries()) {
+      const prev = out[k];
+      if (prev === undefined) out[k] = v;
+      else if (Array.isArray(prev)) prev.push(v);
+      else out[k] = [prev, v];
+    }
+    return out;
+  }
+
+  async function saveSearch() {
+    const name = (savingName ?? "").trim();
+    if (!name) return;
+    try {
+      const r = await fetch("/api/searches", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name, filters: currentFilters() }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error ?? "Could not save");
+      setSaved((s) => [d.search, ...s]);
+      setSavingName(null);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not save");
+    }
+  }
+
+  async function deleteSearch(id: string) {
+    try {
+      const r = await fetch(`/api/searches?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (!r.ok) return;
+      setSaved((s) => s.filter((x) => x.id !== id));
+    } catch {
+      /* leave it in place; a retry is harmless */
+    }
+  }
+
+  /** Re-apply a saved search's filters to this catalog. */
+  function applySearch(filters: Record<string, string | string[]>) {
+    const nextSel: Sel = {};
+    let nextMiles = { min: "", max: "" };
+    let nextBid = { min: "", max: "" };
+    const arr = (v: string | string[]) => (Array.isArray(v) ? v : [v]);
+    for (const [k, v] of Object.entries(filters)) {
+      if (k === "q") {
+        setQ(String(v));
+        setDebouncedQ(String(v));
+      } else if (k === "enriched") {
+        setEnrichedOnly(String(v) === "1");
+      } else if (k === "sort") {
+        setSort(String(v));
+      } else if (k === "dir") {
+        setDir(String(v) === "asc" ? "asc" : "desc");
+      } else if (k === "milesMin") nextMiles = { ...nextMiles, min: String(v) };
+      else if (k === "milesMax") nextMiles = { ...nextMiles, max: String(v) };
+      else if (k === "bidMin") nextBid = { ...nextBid, min: String(v) };
+      else if (k === "bidMax") nextBid = { ...nextBid, max: String(v) };
+      // Everything else is a facet with the same allowlist as the API.
+      else if (Object.hasOwn(FACET_FIELDS, k)) nextSel[k] = arr(v).map(String);
+    }
+    setSel(nextSel);
+    setMiles(nextMiles);
+    setBid(nextBid);
+    setPage(1);
+  }
+
+  const exportHref = useMemo(
+    () => `/api/lots/export?${filterParams().toString()}`,
+    [filterParams]
+  );
 
   useEffect(() => {
     void load();
@@ -299,7 +460,76 @@ export default function CatalogPage() {
           />
           Enriched only
         </label>
+        <a className="btn ghost sm" href={exportHref} download>
+          <IconDownload size={14} />
+          Export CSV
+        </a>
+
+        {/* Save / recall filter sets. Same serializer as the table and export. */}
+        {savingName === null ? (
+          <button
+            className="btn ghost sm"
+            onClick={() => setSavingName("")}
+            disabled={activeCount === 0 && !debouncedQ}
+            title={
+              activeCount === 0 && !debouncedQ
+                ? "Set a filter or search first"
+                : "Save these filters"
+            }
+          >
+            <IconStar size={14} />
+            Save search
+          </button>
+        ) : (
+          <span className="savebar">
+            <input
+              className="input sm"
+              autoFocus
+              placeholder="Name this search"
+              value={savingName}
+              maxLength={80}
+              onChange={(e) => setSavingName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void saveSearch();
+                if (e.key === "Escape") setSavingName(null);
+              }}
+            />
+            <button className="btn sm" onClick={() => void saveSearch()}>
+              Save
+            </button>
+            <button className="btn ghost sm" onClick={() => setSavingName(null)}>
+              Cancel
+            </button>
+          </span>
+        )}
       </div>
+
+      {saved.length > 0 && (
+        <div className="savedbar" aria-label="Saved searches">
+          <span className="faint" style={{ fontSize: 11 }}>
+            Saved
+          </span>
+          {saved.map((sv) => (
+            <span key={sv.id} className="pill">
+              <button
+                className="pillmain"
+                onClick={() => applySearch(sv.filters)}
+                title="Apply these filters"
+              >
+                {sv.name}
+              </button>
+              <button
+                className="pillx"
+                onClick={() => void deleteSearch(sv.id)}
+                aria-label={`Delete saved search ${sv.name}`}
+                title="Delete"
+              >
+                <IconX size={11} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
 
       <div className="content">
         <div className="catalog">
@@ -568,14 +798,20 @@ export default function CatalogPage() {
                         key={r.lotNumber}
                         className="clickable"
                         tabIndex={0}
-                        onClick={() => setSelLot(r.lotNumber)}
+                        onClick={() => openLot(r.lotNumber)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
-                            setSelLot(r.lotNumber);
+                            openLot(r.lotNumber);
                           }
                         }}
                       >
+                        <td>
+                          <Thumb
+                            images={r.images}
+                            alt={[r.year, r.make, r.model].filter(Boolean).join(" ")}
+                          />
+                        </td>
                         <td className="mono">{r.lotNumber}</td>
                         <td className={r.auctionDate ? undefined : "cell-empty"}>
                           {orDash(r.auctionDate)}
@@ -677,7 +913,7 @@ export default function CatalogPage() {
         </div>
       </div>
 
-      {selLot && <LotDrawer lotNumber={selLot} onClose={() => setSelLot(null)} />}
+      {selLot && <LotDrawer lotNumber={selLot} onClose={closeLot} />}
     </>
   );
 }
@@ -693,6 +929,55 @@ function LotDrawer({
 }) {
   const [data, setData] = useState<any>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [watched, setWatched] = useState<boolean | null>(null);
+  const [watchBusy, setWatchBusy] = useState(false);
+
+  // Watched state is not part of the lot payload, so ask separately.
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/watches", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : { watches: [] }))
+      .then((d) => {
+        if (!alive) return;
+        const hit = (d.watches ?? []).some(
+          (w: any) => w.lotNumber === lotNumber
+        );
+        setWatched(hit);
+      })
+      .catch(() => alive && setWatched(null));
+    return () => {
+      alive = false;
+    };
+  }, [lotNumber]);
+
+  async function toggleWatch() {
+    setWatchBusy(true);
+    try {
+      if (watched) {
+        const r = await fetch(
+          `/api/watches?lot=${encodeURIComponent(lotNumber)}`,
+          { method: "DELETE" }
+        );
+        if (!r.ok) throw new Error("Could not unwatch");
+        setWatched(false);
+      } else {
+        const r = await fetch("/api/watches", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ lotNumber }),
+        });
+        if (!r.ok) {
+          const j = await r.json().catch(() => ({}));
+          throw new Error(j.error ?? "Could not watch");
+        }
+        setWatched(true);
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "error");
+    } finally {
+      setWatchBusy(false);
+    }
+  }
 
   useEffect(() => {
     let alive = true;
@@ -758,6 +1043,40 @@ function LotDrawer({
 
       {L && (
         <>
+          <div className="drawer-actions">
+            <button
+              type="button"
+              className={watched ? "btn sm" : "btn ghost sm"}
+              onClick={() => void toggleWatch()}
+              disabled={watchBusy}
+            >
+              <IconStar size={14} />
+              {watched ? "Watching" : "Watch lot"}
+            </button>
+            {L.lotUrl && (
+              <a
+                className="btn ghost sm"
+                href={L.lotUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <IconExternal size={14} />
+                Copart
+              </a>
+            )}
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => {
+                void navigator.clipboard?.writeText(
+                  `${window.location.origin}/lots?lot=${encodeURIComponent(lotNumber)}`
+                );
+              }}
+            >
+              Copy link
+            </button>
+          </div>
+
           {/* Price summary reads first: it is the decision variable. */}
           <div
             className="kpis"

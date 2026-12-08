@@ -147,3 +147,31 @@ export const IconLogout = (p: P) => (
     <path d="M6 12h9" />
   </Svg>
 );
+
+export const IconStar = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.2-4.1 5.8-.8z" />
+  </Svg>
+);
+
+export const IconSliders = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 7h10M18 7h2M4 17h2M10 17h10" />
+    <circle cx="16" cy="7" r="2" />
+    <circle cx="8" cy="17" r="2" />
+  </Svg>
+);
+
+export const IconDownload = (p: P) => (
+  <Svg {...p}>
+    <path d="M12 3v11" />
+    <path d="m7.5 10 4.5 4.5 4.5-4.5" />
+    <path d="M4 19h16" />
+  </Svg>
+);
+
+export const IconBookmark = (p: P) => (
+  <Svg {...p}>
+    <path d="M6 4h12v17l-6-4.3L6 21z" />
+  </Svg>
+);

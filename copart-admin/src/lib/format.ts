@@ -103,3 +103,12 @@ export function tone(status: string | null | undefined): string {
 export function orDash(v: ReactNode): ReactNode {
   return v === null || v === undefined || v === "" ? "—" : v;
 }
+
+/** Auction dates arrive as ISO strings; a table cell wants YYYY-MM-DD only. */
+export function day(d: Date | string | null | undefined): string {
+  if (!d) return "—";
+  const x = new Date(d);
+  if (Number.isNaN(x.getTime())) return "—";
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}`;
+}
