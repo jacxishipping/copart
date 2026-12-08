@@ -270,21 +270,42 @@ async function main() {
   console.log(`bid history points recorded: ${pricePoints}`);
 
   // --- bids ---
+  // Two filters matter here. `--since` keeps a targeted sync cheap instead of
+  // re-importing all history, and any bid whose lot is not in Postgres must be
+  // skipped: Bid has a foreign key to Lot, and one orphan aborted the whole
+  // import (P2003), which is how a successful enrichment run could report zero
+  // lots written.
   const bids = sqlite.prepare("SELECT COUNT(*) c FROM bids").get().c;
   if (bids > 0) {
     console.log(`bids: ${bids}`);
     let bdone = 0;
+    let bskipped = 0;
     let bb = [];
     const flushBids = async () => {
       if (!bb.length) return;
       const rows = bb;
       bb = [];
-      await prisma.bid.createMany({ data: rows, skipDuplicates: true });
-      bdone += rows.length;
+      // Resolve the parent lots in one query and drop bids that point at a lot
+      // Postgres does not have yet. createMany would otherwise fail the entire
+      // batch on a single orphan (P2003) and abort the whole import.
+      const wanted = [...new Set(rows.map((r) => r.lotNumber))];
+      const known = new Set(
+        (
+          await prisma.lot.findMany({
+            where: { lotNumber: { in: wanted } },
+            select: { lotNumber: true },
+          })
+        ).map((l) => l.lotNumber)
+      );
+      const safe = rows.filter((r) => known.has(r.lotNumber));
+      bskipped += rows.length - safe.length;
+      if (!safe.length) return;
+      await prisma.bid.createMany({ data: safe, skipDuplicates: true });
+      bdone += safe.length;
     };
     for (const r of sqlite
-      .prepare("SELECT * FROM bids")
-      .iterate()) {
+      .prepare(SINCE ? "SELECT * FROM bids WHERE ts >= ?" : "SELECT * FROM bids")
+      .iterate(...(SINCE ? [SINCE] : []))) {
       const ts = dt(r.ts);
       const amount = num(r.amount);
       if (!ts || amount === null) continue;
@@ -298,7 +319,7 @@ async function main() {
       if (bb.length >= BATCH) await flushBids();
     }
     await flushBids();
-    console.log(`bids imported: ${bdone}`);
+    console.log(`bids imported: ${bdone}${bskipped ? ` (skipped ${bskipped} for missing lots)` : ""}`);
   }
 
   const [l, s] = await Promise.all([

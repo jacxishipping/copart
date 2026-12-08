@@ -285,6 +285,34 @@ async function runOne(run) {
     setTimeout(() => child.kill("SIGKILL"), 15_000);
   }, timeoutMs);
 
+  // Long jobs (enrich runs for hours under --loop) only push to Postgres when
+  // they exit, so progress was invisible in the panel until the very end and a
+  // crash would lose it. Sync incrementally while the child is alive.
+  //
+  // The window is rolled forward after each successful sync. syncToPostgres
+  // otherwise derives `--since` from run.startedAt, so every interval would
+  // re-scan the whole run: cheap for the first few minutes, but by the end of a
+  // multi-hour run each sync would take longer than the interval between them
+  // and they would pile up. A watermark keeps each sync proportional to the new
+  // rows while still re-upserting a boundary overlap (the import is idempotent).
+  const syncEveryMs = Number(process.env.SYNC_EVERY_MS ?? 5 * 60_000);
+  let syncWatermark = null;
+  const partialSync = syncEveryMs > 0
+    ? setInterval(() => {
+        if (!buffer.alive) return;
+        const from = syncWatermark;
+        syncToPostgres(run, scraperDir, buffer, from)
+          .then((ok) => {
+            // Only advance on success, so a failed sync is retried over a wider
+            // window instead of silently dropping a slice of rows.
+            if (ok) syncWatermark = new Date(Date.now() - 5 * 60_000).toISOString();
+          })
+          .catch((e) => {
+            appendLog(run.id, `\n${ts()} periodic sync failed: ${e.message}\n`, buffer);
+          });
+      }, syncEveryMs)
+    : null;
+
   const code = await new Promise((resolve) => {
     child.on("close", resolve);
     child.on("error", (e) => {
@@ -294,13 +322,18 @@ async function runOne(run) {
   });
 
   clearTimeout(timer);
+  if (partialSync) clearInterval(partialSync);
   buffer.alive = false;
   await flush;
 
   // The scraper persists to its own SQLite file; Postgres is what the panel
   // reads. Sync BEFORE the final write so the import output lands in the log
   // the operator sees.
-  if (code === 0 && !killedByTimeout) {
+  // A timeout used to skip the sync entirely, so a 10-hour enrich run was
+  // terminated and everything it scraped was silently discarded: the panel
+  // reads Postgres, and only the scraper's local SQLite had the rows.
+  // Sync on any exit where the child actually did work.
+  if (code === 0 || killedByTimeout) {
     await syncToPostgres(run, scraperDir, buffer);
 
     // Alerts evaluate against the data that was just synced. A failure here
@@ -351,20 +384,24 @@ async function runOne(run) {
  * Push the scraper's SQLite catalog into Postgres so the panel sees the work.
  * import-sqlite.mjs upserts on primary keys, so repeated runs are safe.
  */
-async function syncToPostgres(run, scraperDir, buffer) {
+async function syncToPostgres(run, scraperDir, buffer, sinceOverride = null) {
   const dbPath = path.join(scraperDir, "data", "copart.db");
   if (!existsSync(dbPath)) {
     appendLog(run.id, `\n${ts()} sync skipped: ${dbPath} not found\n`, buffer);
-    return;
+    return false;
   }
   // Only push rows this run touched. A full 462k-lot import takes ~9 minutes.
   // The scraper stores scraped_at as "...123456+00:00" while JS emits
   // "...123Z"; compared as text, "Z" sorts after "0", so an exact boundary
   // would skip rows in the same second. A 5-minute margin costs a few
   // redundant upserts (idempotent) and avoids missing real changes.
-  const since = run.startedAt
-    ? new Date(new Date(run.startedAt).getTime() - 5 * 60_000).toISOString()
-    : null;
+  // `sinceOverride` lets the periodic sync roll its window forward instead of
+  // re-scanning from run start every time.
+  const since = sinceOverride
+    ? new Date(new Date(sinceOverride).getTime() - 5 * 60_000).toISOString()
+    : run.startedAt
+      ? new Date(new Date(run.startedAt).getTime() - 5 * 60_000).toISOString()
+      : null;
   const syncArgs = ["scripts/import-sqlite.mjs", dbPath];
   if (since) syncArgs.push("--since", since);
   appendLog(
@@ -372,7 +409,7 @@ async function syncToPostgres(run, scraperDir, buffer) {
     `\n${ts()} syncing ${dbPath} -> postgres${since ? ` (since ${since})` : ""}\n`,
     buffer
   );
-  await new Promise((resolve) => {
+  return await new Promise((resolve) => {
     const child = spawn(process.execPath, syncArgs, {
       cwd: "/app/admin",
       env: process.env,
@@ -385,7 +422,7 @@ async function syncToPostgres(run, scraperDir, buffer) {
       // Keep only the tail: import prints one progress line per 10k lots.
       const tail = out.split("\n").filter((l) => l && !/^lots \d+000\//.test(l)).slice(-6).join("\n");
       appendLog(run.id, `${ts()} sync exit=${syncCode}\n${tail}\n`, buffer);
-      resolve();
+      resolve(syncCode === 0);
     });
   });
 }
@@ -471,6 +508,30 @@ async function scheduleDue() {
   return queued;
 }
 
+/**
+ * At boot this worker owns no child processes, so every `running` row belongs to
+ * a worker that is gone. The 12-hour sweep below can't help: a run orphaned by a
+ * restart seconds ago would sit at `running` until the age test finally matched,
+ * which blocked nothing visibly but hid the real state from the panel and
+ * silently skipped that run's sync. Reconcile them up front instead.
+ */
+async function reconcileOnBoot() {
+  const orphans = await prisma.jobRun.findMany({
+    where: { status: "running" },
+    select: { id: true },
+  });
+  if (!orphans.length) return;
+  await prisma.jobRun.updateMany({
+    where: { id: { in: orphans.map((o) => o.id) } },
+    data: {
+      status: "failed",
+      finishedAt: new Date(),
+      message: "Abandoned: the worker restarted while this run was in flight.",
+    },
+  });
+  console.log(`[${ts()}] reconciled ${orphans.length} orphaned run(s)`);
+}
+
 async function claim() {
   // Recover runs whose worker died mid-flight.
   const stale = await prisma.jobRun.findMany({
@@ -517,6 +578,8 @@ async function main() {
   };
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
+
+  await reconcileOnBoot();
 
   while (!stopping) {
     try {
