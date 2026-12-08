@@ -132,6 +132,27 @@ export default function CatalogPage() {
   const [mileageBands, setMileageBands] = useState<MileageBand[]>([]);
   const [showAll, setShowAll] = useState<Record<string, boolean>>({});
 
+  // One request per page visit, not one per opened drawer. The drawer is opened
+  // repeatedly, so a per-open fetch was an N+1 that also flashed the wrong state.
+  const [watchedSet, setWatchedSet] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/watches", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : { watches: [] }))
+      .then((d) => {
+        if (!alive) return;
+        setWatchedSet(
+          new Set((d.watches ?? []).map((w: { lotNumber: string }) => w.lotNumber))
+        );
+      })
+      .catch(() => {
+        /* watch state is an enhancement; the catalog works without it */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const [saved, setSaved] = useState<
     { id: string; name: string; filters: Record<string, string | string[]> }[]
   >([]);
@@ -913,7 +934,21 @@ export default function CatalogPage() {
         </div>
       </div>
 
-      {selLot && <LotDrawer lotNumber={selLot} onClose={closeLot} />}
+      {selLot && (
+        <LotDrawer
+          lotNumber={selLot}
+          onClose={closeLot}
+          watched={watchedSet.has(selLot)}
+          onWatchChange={(on) =>
+            setWatchedSet((prev) => {
+              const next = new Set(prev);
+              if (on) next.add(selLot);
+              else next.delete(selLot);
+              return next;
+            })
+          }
+        />
+      )}
     </>
   );
 }
@@ -923,32 +958,17 @@ export default function CatalogPage() {
 function LotDrawer({
   lotNumber,
   onClose,
+  watched,
+  onWatchChange,
 }: {
   lotNumber: string;
   onClose: () => void;
+  watched: boolean;
+  onWatchChange: (on: boolean) => void;
 }) {
   const [data, setData] = useState<any>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [watched, setWatched] = useState<boolean | null>(null);
   const [watchBusy, setWatchBusy] = useState(false);
-
-  // Watched state is not part of the lot payload, so ask separately.
-  useEffect(() => {
-    let alive = true;
-    fetch("/api/watches", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : { watches: [] }))
-      .then((d) => {
-        if (!alive) return;
-        const hit = (d.watches ?? []).some(
-          (w: any) => w.lotNumber === lotNumber
-        );
-        setWatched(hit);
-      })
-      .catch(() => alive && setWatched(null));
-    return () => {
-      alive = false;
-    };
-  }, [lotNumber]);
 
   async function toggleWatch() {
     setWatchBusy(true);
@@ -959,7 +979,7 @@ function LotDrawer({
           { method: "DELETE" }
         );
         if (!r.ok) throw new Error("Could not unwatch");
-        setWatched(false);
+        onWatchChange(false);
       } else {
         const r = await fetch("/api/watches", {
           method: "POST",
@@ -970,7 +990,7 @@ function LotDrawer({
           const j = await r.json().catch(() => ({}));
           throw new Error(j.error ?? "Could not watch");
         }
-        setWatched(true);
+        onWatchChange(true);
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : "error");
