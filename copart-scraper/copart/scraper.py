@@ -300,7 +300,12 @@ class CopartScraper:
 
     async def lot_detail(self, lot: Lot) -> Lot:
         ln = lot.lot_number
-        ok = False
+        # Only the primary record proves the lot was really enriched. Images,
+        # announcements and damage detail are all optional extras: marking the
+        # lot enriched on those alone wrote rows with empty spec fields and
+        # excluded them from every later pass, because the queue only selects
+        # detail_enriched=0.
+        primary_ok = False
         cr_damages = None
 
         # 1) primary detail record (all spec fields + cr_damages)
@@ -310,7 +315,7 @@ class CopartScraper:
                 referer=f"{BASE}/lot/{ln}")
             ld = ((r or {}).get("data") or {}).get("lotDetails") or {}
             if ld:
-                ok = True
+                primary_ok = True
                 cr_damages = ld.get("cr_damages")
                 for src, dst in self.SOLR_MAP.items():
                     v = ld.get(src)
@@ -465,9 +470,11 @@ class CopartScraper:
                     "image_file_url", "damageDescription")}
                 for d in cr_damages if isinstance(d, dict)]
 
-        if ok:
+        if primary_ok:
             lot.detail_enriched = True
             lot.extra["detail_enriched"] = True
+        else:
+            lot.extra["detail_enriched"] = False
         return lot
 
     # ==================================================================

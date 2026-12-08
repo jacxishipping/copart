@@ -53,6 +53,34 @@ def looks_like_challenge(title: str, content: str) -> bool:
     )
 
 
+# Markers of an Imperva/Incapsula soft block. These are served as HTTP 200 with
+# an HTML body, so a status-only check reads them as success and the caller
+# happily json.loads a challenge page it will never parse.
+_IMPERVA_MARKERS = (
+    "incapsula",
+    "_incapsula_resource",
+    "request unsuccessful",
+    "noindex, nofollow",
+    "powered by incapsula",
+)
+
+
+def looks_like_challenge_body(text: str) -> bool:
+    """True when a 200 response body is a bot challenge, not payload.
+
+    Incapsula answers blocked requests with 200 + a small HTML page carrying
+    `META NAME="ROBOTS" CONTENT="NOINDEX, NOFOLLOW"`. Checking status alone
+    treats that as a valid response."""
+    if not text:
+        return False
+    head = text[:1200].lower()
+    if not head.lstrip().startswith(("<", "{")):
+        return False
+    if head.lstrip().startswith("{"):
+        return False
+    return any(m in head for m in _IMPERVA_MARKERS)
+
+
 class ChallengeSolver:
     def __init__(self, settings: Settings, browser=None, proxy_rotator=None):
         self.settings = settings

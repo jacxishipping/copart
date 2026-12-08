@@ -64,6 +64,28 @@ STEALTH_INIT_SCRIPT = r"""
 """
 
 
+# Per-page stealth, applied to every page we create. The remote browser runs
+# on Linux, so without this an attached context reports platform=Linux x86_64
+# next to a Windows user-agent: a contradiction detectors look for.
+STEALTH_PAGE_SCRIPT = r"""
+(() => {
+  try {
+    Object.defineProperty(navigator, 'webdriver', { get: () => undefined, configurable: true });
+  } catch (_) {}
+  try {
+    Object.defineProperty(navigator, 'platform', { get: () => 'Win32', configurable: true });
+  } catch (_) {}
+  try {
+    Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'], configurable: true });
+  } catch (_) {}
+  try {
+    Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 8, configurable: true });
+  } catch (_) {}
+  if (!window.chrome) { window.chrome = { runtime: {} }; }
+})();
+"""
+
+
 class BrowserEngine2:
     """Owns one persistent anti-detect browser context with fingerprint
     consistent per proxy exit."""
@@ -162,10 +184,12 @@ class BrowserEngine2:
         semantics handled by SessionManager (cookies persisted separately)."""
         async with self._lock:
             if self._context is None:
-                # A CDP-attached browser usually already has a default context;
-                # reusing it keeps cookies and storage consistent.
-                if self.settings.cdp_url and self._browser.contexts:
-                    self._context = self._browser.contexts[0]
+                if self.settings.cdp_url:
+                    # A CDP-attached browser's default context reports
+                    # `HeadlessChrome/...` and leaves navigator.webdriver=true.
+                    # Reusing it handed Copart an obvious bot fingerprint, so
+                    # build a fresh context that looks like desktop Chrome.
+                    self._context = await self._cdp_context()
                     self._context.set_default_timeout(self.settings.nav_timeout_ms)
                     self._context.set_default_navigation_timeout(
                         self.settings.nav_timeout_ms
@@ -193,12 +217,53 @@ class BrowserEngine2:
         ctx = await self.context()
         page = await ctx.new_page()
         try:
-            await page.add_init_script(
-                "Object.defineProperty(navigator,'webdriver',{get:()=>undefined});"
-            )
+            await page.add_init_script(STEALTH_PAGE_SCRIPT)
         except Exception:
             pass
         return page
+
+    # ------------------------------------------------------------------
+    async def _cdp_context(self):
+        """Build a desktop-Chrome-looking context on a remote CDP browser.
+
+        Falls back to the endpoint's default context only if creating one
+        fails: a wrong UA still fetches better than no page at all.
+        """
+        fp = self._fp or {}
+        ua = fp.get("user_agent") or self._desktop_ua()
+        kw: dict[str, Any] = {
+            "user_agent": ua,
+            "viewport": fp.get("viewport") or {"width": 1366, "height": 768},
+            "locale": fp.get("locale", "en-US"),
+            "timezone_id": fp.get("timezone_id", "America/New_York"),
+            "color_scheme": "light",
+            "device_scale_factor": 1,
+            "java_script_enabled": True,
+        }
+        try:
+            ctx = await self._browser.new_context(**kw)
+            log.info("CDP context created ua=%s", ua[:48])
+            return ctx
+        except Exception as e:
+            log.warning("CDP new_context failed (%s); using default context", e)
+            if self._browser.contexts:
+                return self._browser.contexts[0]
+            raise
+
+    def _desktop_ua(self) -> str:
+        """Real-looking desktop Chrome UA matching the remote binary's major
+        version, so the UA does not contradict the browser it runs on."""
+        major = "131"
+        try:
+            ver = str(self._browser.version or "")
+            if ver:
+                major = ver.split(".")[0]
+        except Exception:
+            pass
+        return (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            f"(KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+        )
 
     # ------------------------------------------------------------------
     async def stop(self) -> None:

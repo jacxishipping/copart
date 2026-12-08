@@ -10,7 +10,11 @@ import random
 from typing import Any, Optional
 
 from .browser import BrowserEngine2
-from .challenges import ChallengeSolver, looks_like_challenge
+from .challenges import (
+    ChallengeSolver,
+    looks_like_challenge,
+    looks_like_challenge_body,
+)
 from .config import Settings
 from .proxy import ProxyRotator
 
@@ -118,6 +122,14 @@ class Fetcher:
                 if status == 429:
                     await asyncio.sleep(random.uniform(4, 9))
                     continue
+                # A block can arrive as 200 + challenge HTML. Parsing that as
+                # JSON fails silently and the lot is stored empty, so treat it
+                # as a hard rate-limit and back off instead of retrying hot.
+                if looks_like_challenge_body(text):
+                    log.warning("api challenged status=%s len=%d %s", status, len(text), url)
+                    await asyncio.sleep(random.uniform(8, 15))
+                    await self.solver.escalate(f"api challenge body {url}")
+                    continue
                 try:
                     return json.loads(text)
                 except json.JSONDecodeError:
@@ -168,6 +180,11 @@ class Fetcher:
                     continue
                 if status == 429:
                     await asyncio.sleep(random.uniform(4, 9))
+                    continue
+                if looks_like_challenge_body(text):
+                    log.warning("post challenged status=%s len=%d %s", status, len(text), url)
+                    await asyncio.sleep(random.uniform(8, 15))
+                    await self.solver.escalate(f"post challenge body {url}")
                     continue
                 try:
                     return json.loads(text)
