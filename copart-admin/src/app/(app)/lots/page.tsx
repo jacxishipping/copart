@@ -1,5 +1,15 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  IconArrowDown,
+  IconArrowUp,
+  IconCheck,
+  IconExternal,
+  IconSearch,
+  IconX,
+} from "@/components/icons";
+import { Alert, Drawer, EmptyState, SkeletonRows } from "@/components/ui";
+import { ago, fmtInt, money, orDash, stamp } from "@/lib/format";
 
 type Row = {
   lotNumber: string;
@@ -29,35 +39,33 @@ type Row = {
 type Facet = { value: string; count: number };
 type MileageBand = { value: string; label: string; count: number };
 
-const COLS: { key: string; label: string; num?: boolean }[] = [
-  { key: "lotNumber", label: "Lot" },
-  { key: "auctionDate", label: "Auction" },
-  { key: "year", label: "Year" },
-  { key: "make", label: "Make" },
+const COLS: {
+  key: string;
+  label: string;
+  num?: boolean;
+  width?: string;
+}[] = [
+  { key: "lotNumber", label: "Lot", width: "112px" },
+  { key: "auctionDate", label: "Auction", width: "104px" },
+  { key: "year", label: "Year", width: "68px" },
+  { key: "make", label: "Make", width: "124px" },
   { key: "model", label: "Model" },
-  { key: "damage", label: "Damage" },
-  { key: "odometerMiles", label: "Miles", num: true },
-  { key: "currentBid", label: "Bid", num: true },
-  { key: "retailValue", label: "Retail", num: true },
-  { key: "yardState", label: "State" },
+  { key: "damage", label: "Damage", width: "132px" },
+  { key: "odometerMiles", label: "Miles", num: true, width: "94px" },
+  { key: "currentBid", label: "Bid", num: true, width: "92px" },
+  { key: "retailValue", label: "Retail", num: true, width: "92px" },
+  { key: "yardState", label: "State", width: "64px" },
 ];
 
 /** Sidebar sections, in the order a buyer usually narrows a search. */
 const FACET_SECTIONS: { key: string; label: string; limit: number }[] = [
-  { key: "make", label: "Make", limit: 12 },
-  { key: "damage", label: "Primary damage", limit: 12 },
-  { key: "saleStatus", label: "Sale type", limit: 8 },
-  { key: "yardState", label: "Yard state", limit: 12 },
-  { key: "fuel", label: "Fuel", limit: 8 },
-  { key: "drive", label: "Drive", limit: 8 },
+  { key: "make", label: "Make", limit: 10 },
+  { key: "damage", label: "Primary damage", limit: 10 },
+  { key: "saleStatus", label: "Sale type", limit: 6 },
+  { key: "yardState", label: "Yard state", limit: 10 },
+  { key: "fuel", label: "Fuel", limit: 6 },
+  { key: "drive", label: "Drive", limit: 6 },
 ];
-
-const fmtInt = (n: number | null) =>
-  n === null || n === undefined ? "—" : new Intl.NumberFormat("en-US").format(n);
-const money = (n: number | null) =>
-  n === null || n === undefined
-    ? "—"
-    : "$" + new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(n);
 
 /** Selected facet values, e.g. { damage: ["FRONT END"] }. */
 type Sel = Record<string, string[]>;
@@ -67,6 +75,11 @@ export default function CatalogPage() {
   const [total, setTotal] = useState(0);
   const [pages, setPages] = useState(1);
   const [page, setPage] = useState(1);
+  const [facetsOpen, setFacetsOpen] = useState(true);
+  // Stacked layouts put 52 facet rows above the results; start collapsed there.
+  useEffect(() => {
+    if (window.matchMedia("(max-width: 1080px)").matches) setFacetsOpen(false);
+  }, []);
   const [sort, setSort] = useState("scrapedAt");
   const [dir, setDir] = useState<"asc" | "desc">("desc");
   const [q, setQ] = useState("");
@@ -77,18 +90,14 @@ export default function CatalogPage() {
   const [selLot, setSelLot] = useState<string | null>(null);
 
   const [sel, setSel] = useState<Sel>({});
-  const [miles, setMiles] = useState<{ min: string; max: string }>({
-    min: "",
-    max: "",
-  });
-  const [bid, setBid] = useState<{ min: string; max: string }>({
-    min: "",
-    max: "",
-  });
+  const [miles, setMiles] = useState({ min: "", max: "" });
+  const [bid, setBid] = useState({ min: "", max: "" });
 
   const [facets, setFacets] = useState<Record<string, Facet[]>>({});
   const [mileageBands, setMileageBands] = useState<MileageBand[]>([]);
   const [showAll, setShowAll] = useState<Record<string, boolean>>({});
+
+  const searchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -97,6 +106,19 @@ export default function CatalogPage() {
     }, 320);
     return () => clearTimeout(t);
   }, [q]);
+
+  // "/" focuses search, the habit from every other data tool.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (e.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA") {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // Facets load once; they only change when a sync runs.
   useEffect(() => {
@@ -182,7 +204,7 @@ export default function CatalogPage() {
     if (key === sort) setDir(dir === "asc" ? "desc" : "asc");
     else {
       setSort(key);
-      setDir("desc");
+      setDir(key === "odometerMiles" || key === "currentBid" ? "desc" : "asc");
     }
     setPage(1);
   }
@@ -190,17 +212,82 @@ export default function CatalogPage() {
   const start = total === 0 ? 0 : (page - 1) * 50 + 1;
   const end = Math.min(page * 50, total);
 
+  /** Chips describe exactly what is filtering the table, and undo it. */
+  const chips: { label: string; onRemove: () => void }[] = [];
+  for (const [facet, vals] of Object.entries(sel)) {
+    const label =
+      FACET_SECTIONS.find((s) => s.key === facet)?.label ??
+      facet.replace(/^\w/, (c) => c.toUpperCase());
+    for (const v of vals) {
+      chips.push({
+        label: `${label}: ${v}`,
+        onRemove: () => toggle(facet, v),
+      });
+    }
+  }
+  if (miles.min || miles.max) {
+    chips.push({
+      label: `Miles: ${miles.min || "0"}–${miles.max || "∞"}`,
+      onRemove: () => {
+        setMiles({ min: "", max: "" });
+        setPage(1);
+      },
+    });
+  }
+  if (bid.min || bid.max) {
+    chips.push({
+      label: `Bid: $${bid.min || "0"}–$${bid.max || "∞"}`,
+      onRemove: () => {
+        setBid({ min: "", max: "" });
+        setPage(1);
+      },
+    });
+  }
+  if (debouncedQ) {
+    chips.push({
+      label: `Search: ${debouncedQ}`,
+      onRemove: () => {
+        setQ("");
+        setDebouncedQ("");
+        setPage(1);
+      },
+    });
+  }
+
   return (
     <>
       <div className="topbar">
         <h1>Catalog</h1>
+        <span className="badge neutral plain" style={{ marginLeft: -2 }}>
+          {fmtInt(total)}
+        </span>
         <div className="spacer" />
-        <input
-          placeholder="Lot, VIN, make, model…"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          style={{ width: 240 }}
-        />
+        <div className="search" style={{ width: "min(300px, 42vw)" }}>
+          <IconSearch size={15} />
+          <input
+            ref={searchRef}
+            placeholder="Lot, VIN, make, model…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            aria-label="Search lots"
+            title="Search (press /)"
+          />
+          {q && (
+            <button
+              className="btn ghost icon"
+              style={{
+                position: "absolute",
+                right: 2,
+                width: 26,
+                minHeight: 26,
+              }}
+              onClick={() => setQ("")}
+              aria-label="Clear search"
+            >
+              <IconX size={13} />
+            </button>
+          )}
+        </div>
         <label className="chk">
           <input
             type="checkbox"
@@ -216,215 +303,386 @@ export default function CatalogPage() {
 
       <div className="content">
         <div className="catalog">
-          <aside className="facets">
+          <aside className="facets" aria-label="Filters">
             <div className="facets-head">
-              <strong>Categories</strong>
+              <strong>Filters</strong>
+              {activeCount > 0 ? (
+                <span className="facet-badge">{activeCount}</span>
+              ) : (
+                <span className="faint" style={{ fontSize: 11 }}>
+                  none
+                </span>
+              )}
+              <div style={{ flex: 1 }} />
               {activeCount > 0 && (
                 <button className="linkbtn" onClick={clearAll}>
-                  Clear {activeCount}
+                  Clear all
                 </button>
               )}
+              <button
+                className="facet-toggle linkbtn"
+                onClick={() => setFacetsOpen((v) => !v)}
+                aria-expanded={facetsOpen}
+                aria-controls="facets-body"
+              >
+                {facetsOpen ? "Hide" : "Show"}
+              </button>
             </div>
 
-            <section>
-              <div className="facet-title">Mileage</div>
-              <div className="range">
-                <input
-                  inputMode="numeric"
-                  placeholder="min"
-                  value={miles.min}
-                  onChange={(e) => {
-                    setMiles((m) => ({ ...m, min: e.target.value }));
-                    setPage(1);
-                  }}
-                />
-                <span>–</span>
-                <input
-                  inputMode="numeric"
-                  placeholder="max"
-                  value={miles.max}
-                  onChange={(e) => {
-                    setMiles((m) => ({ ...m, max: e.target.value }));
-                    setPage(1);
-                  }}
-                />
-              </div>
-              {mileageBands.map((b) => {
-                const [lo, hi] = b.value.split("-");
-                const on = miles.min === lo && miles.max === hi;
-                return (
-                  <button
-                    key={b.value}
-                    className={`facet ${on ? "on" : ""}`}
-                    onClick={() => {
-                      setMiles(on ? { min: "", max: "" } : { min: lo, max: hi });
+            <div
+              className="facets-body"
+              id="facets-body"
+              data-open={facetsOpen ? "true" : "false"}
+            >
+              <section>
+                <div className="facet-title">
+                  Mileage
+                  {(miles.min || miles.max) && <span className="facet-badge">1</span>}
+                </div>
+                <div className="range">
+                  <input
+                    inputMode="numeric"
+                    placeholder="min"
+                    aria-label="Minimum mileage"
+                    value={miles.min}
+                    onChange={(e) => {
+                      setMiles((m) => ({ ...m, min: e.target.value }));
                       setPage(1);
                     }}
-                  >
-                    <span>{b.label}</span>
-                    <em>{fmtInt(b.count)}</em>
-                  </button>
+                  />
+                  <span>–</span>
+                  <input
+                    inputMode="numeric"
+                    placeholder="max"
+                    aria-label="Maximum mileage"
+                    value={miles.max}
+                    onChange={(e) => {
+                      setMiles((m) => ({ ...m, max: e.target.value }));
+                      setPage(1);
+                    }}
+                  />
+                </div>
+                {mileageBands.map((b) => {
+                  const [lo, hi] = b.value.split("-");
+                  const on = miles.min === lo && miles.max === hi;
+                  return (
+                    <button
+                      key={b.value}
+                      className={`facet ${on ? "on" : ""}`}
+                      onClick={() => {
+                        setMiles(on ? { min: "", max: "" } : { min: lo, max: hi });
+                        setPage(1);
+                      }}
+                      aria-pressed={on}
+                    >
+                      <span className="box">
+                        <IconCheck />
+                      </span>
+                      <span className="label">{b.label}</span>
+                      <em>{fmtInt(b.count)}</em>
+                    </button>
+                  );
+                })}
+              </section>
+
+              <section>
+                <div className="facet-title">
+                  Current bid
+                  {(bid.min || bid.max) && <span className="facet-badge">1</span>}
+                </div>
+                <div className="range">
+                  <input
+                    inputMode="numeric"
+                    placeholder="min $"
+                    aria-label="Minimum bid"
+                    value={bid.min}
+                    onChange={(e) => {
+                      setBid((b) => ({ ...b, min: e.target.value }));
+                      setPage(1);
+                    }}
+                  />
+                  <span>–</span>
+                  <input
+                    inputMode="numeric"
+                    placeholder="max $"
+                    aria-label="Maximum bid"
+                    value={bid.max}
+                    onChange={(e) => {
+                      setBid((b) => ({ ...b, max: e.target.value }));
+                      setPage(1);
+                    }}
+                  />
+                </div>
+              </section>
+
+              {FACET_SECTIONS.map((s) => {
+                const all = facets[s.key] ?? [];
+                if (!all.length) return null;
+                const expanded = showAll[s.key];
+                const shown = expanded ? all : all.slice(0, s.limit);
+                const chosen = sel[s.key] ?? [];
+                return (
+                  <section key={s.key}>
+                    <div className="facet-title">
+                      {s.label}
+                      {chosen.length > 0 && (
+                        <span className="facet-badge">{chosen.length}</span>
+                      )}
+                    </div>
+                    {shown.map((f) => {
+                      const on = chosen.includes(f.value);
+                      return (
+                        <button
+                          key={f.value}
+                          className={`facet ${on ? "on" : ""}`}
+                          onClick={() => toggle(s.key, f.value)}
+                          aria-pressed={on}
+                          title={f.value}
+                        >
+                          <span className="box">
+                            <IconCheck />
+                          </span>
+                          <span className="label">{f.value}</span>
+                          <em>{fmtInt(f.count)}</em>
+                        </button>
+                      );
+                    })}
+                    {all.length > s.limit && (
+                      <button
+                        className="linkbtn more"
+                        onClick={() =>
+                          setShowAll((x) => ({ ...x, [s.key]: !expanded }))
+                        }
+                      >
+                        {expanded
+                          ? "Show less"
+                          : `Show all ${all.length}`}
+                      </button>
+                    )}
+                  </section>
                 );
               })}
-            </section>
-
-            <section>
-              <div className="facet-title">Current bid</div>
-              <div className="range">
-                <input
-                  inputMode="numeric"
-                  placeholder="min $"
-                  value={bid.min}
-                  onChange={(e) => {
-                    setBid((b) => ({ ...b, min: e.target.value }));
-                    setPage(1);
-                  }}
-                />
-                <span>–</span>
-                <input
-                  inputMode="numeric"
-                  placeholder="max $"
-                  value={bid.max}
-                  onChange={(e) => {
-                    setBid((b) => ({ ...b, max: e.target.value }));
-                    setPage(1);
-                  }}
-                />
-              </div>
-            </section>
-
-            {FACET_SECTIONS.map((s) => {
-              const all = facets[s.key] ?? [];
-              if (!all.length) return null;
-              const expanded = showAll[s.key];
-              const shown = expanded ? all : all.slice(0, s.limit);
-              const chosen = sel[s.key] ?? [];
-              return (
-                <section key={s.key}>
-                  <div className="facet-title">{s.label}</div>
-                  {shown.map((f) => {
-                    const on = chosen.includes(f.value);
-                    return (
-                      <button
-                        key={f.value}
-                        className={`facet ${on ? "on" : ""}`}
-                        onClick={() => toggle(s.key, f.value)}
-                        title={f.value}
-                      >
-                        <span>{f.value}</span>
-                        <em>{fmtInt(f.count)}</em>
-                      </button>
-                    );
-                  })}
-                  {all.length > s.limit && (
-                    <button
-                      className="linkbtn more"
-                      onClick={() =>
-                        setShowAll((x) => ({ ...x, [s.key]: !expanded }))
-                      }
-                    >
-                      {expanded ? "Show less" : `Show all ${all.length}`}
-                    </button>
-                  )}
-                </section>
-              );
-            })}
+            </div>
           </aside>
 
-          <main style={{ minWidth: 0, flex: 1 }}>
+          <main style={{ minWidth: 0 }}>
             <div className="resultbar">
               <span>
-                {loading ? "Loading…" : `${fmtInt(total)} lots`}
-                {activeCount > 0 && <span className="muted"> · filtered</span>}
+                {loading ? (
+                  <span className="faint">Loading…</span>
+                ) : (
+                  <>
+                    <span className="count">{fmtInt(total)}</span>{" "}
+                    <span className="muted">
+                      {total === 1 ? "lot" : "lots"}
+                      {activeCount > 0 && " matching"}
+                    </span>
+                  </>
+                )}
               </span>
               <div className="spacer" />
-              {activeCount > 0 && (
-                <button className="btn" onClick={clearAll}>
-                  Clear filters
+              <div className="pager" style={{ margin: 0 }}>
+                <button
+                  className="btn sm"
+                  disabled={page <= 1 || loading}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Prev
                 </button>
-              )}
+                <span className="range-text">
+                  {fmtInt(start)}–{fmtInt(end)}
+                </span>
+                <button
+                  className="btn sm"
+                  disabled={page >= pages || loading}
+                  onClick={() => setPage((p) => p + 1)}
+                >
+                  Next
+                </button>
+              </div>
             </div>
 
-            {err && <div className="card" style={{ color: "var(--bad)" }}>{err}</div>}
+            {chips.length > 0 && (
+              <div className="chips">
+                {chips.map((c, i) => (
+                  <span className="chip" key={i}>
+                    <span title={c.label}>{c.label}</span>
+                    <button onClick={c.onRemove} aria-label={`Remove ${c.label}`}>
+                      <IconX size={11} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
 
-            <div className="card" style={{ padding: 0, overflow: "auto" }}>
-              <table>
-                <thead>
-                  <tr>
-                    {COLS.map((c) => (
-                      <th
-                        key={c.key}
-                        onClick={() => clickSort(c.key)}
-                        style={{ cursor: "pointer", whiteSpace: "nowrap" }}
-                      >
-                        {c.label}
-                        {sort === c.key && (dir === "asc" ? " ↑" : " ↓")}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((r) => (
-                    <tr
-                      key={r.lotNumber}
-                      onClick={() => setSelLot(r.lotNumber)}
-                      style={{ cursor: "pointer" }}
-                    >
-                      <td className="mono">{r.lotNumber}</td>
-                      <td>{r.auctionDate ?? "—"}</td>
-                      <td>{r.year ?? "—"}</td>
-                      <td>{r.make ?? "—"}</td>
-                      <td>{r.model ?? "—"}</td>
-                      <td>{r.damage ?? "—"}</td>
-                      <td className="muted">
-                        {r.odometerMiles !== null
-                          ? fmtInt(r.odometerMiles)
-                          : (r.odometer ?? "—")}
-                      </td>
-                      <td style={{ textAlign: "right" }}>{money(r.currentBid)}</td>
-                      <td style={{ textAlign: "right" }} className="muted">
-                        {money(r.retailValue)}
-                      </td>
-                      <td>{r.yardState ?? "—"}</td>
-                    </tr>
-                  ))}
-                  {!loading && !rows.length && (
+            {err && (
+              <div style={{ marginBottom: 12 }}>
+                <Alert tone="err">{err}</Alert>
+              </div>
+            )}
+
+            <div className="tablecard">
+              <div className="tablescroll">
+                <table>
+                  <thead>
                     <tr>
-                      <td colSpan={COLS.length} className="muted" style={{ padding: 20 }}>
-                        No lots match these categories.
-                      </td>
+                      {COLS.map((c) => (
+                        <th
+                          key={c.key}
+                          className="sortable"
+                          onClick={() => clickSort(c.key)}
+                          aria-sort={
+                            sort === c.key
+                              ? dir === "asc"
+                                ? "ascending"
+                                : "descending"
+                              : "none"
+                          }
+                          style={{ width: c.width }}
+                          title={`Sort by ${c.label}`}
+                        >
+                          <span className={c.num ? "right" : undefined}>
+                            {c.label}
+                          </span>
+                          <span className="sort-ind" aria-hidden="true">
+                            {sort === c.key ? (
+                              dir === "asc" ? (
+                                <IconArrowUp size={11} />
+                              ) : (
+                                <IconArrowDown size={11} />
+                              )
+                            ) : (
+                              <IconArrowDown size={11} />
+                            )}
+                          </span>
+                        </th>
+                      ))}
                     </tr>
-                  )}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {loading && !rows.length && (
+                      <SkeletonRows rows={10} cols={COLS.length} />
+                    )}
+                    {rows.map((r) => (
+                      <tr
+                        key={r.lotNumber}
+                        className="clickable"
+                        tabIndex={0}
+                        onClick={() => setSelLot(r.lotNumber)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelLot(r.lotNumber);
+                          }
+                        }}
+                      >
+                        <td className="mono">{r.lotNumber}</td>
+                        <td className={r.auctionDate ? undefined : "cell-empty"}>
+                          {orDash(r.auctionDate)}
+                        </td>
+                        <td className={r.year ? undefined : "cell-empty"}>
+                          {orDash(r.year)}
+                        </td>
+                        <td className={r.make ? undefined : "cell-empty"}>
+                          {orDash(r.make)}
+                        </td>
+                        <td className={r.model ? undefined : "cell-empty"}>
+                          {orDash(r.model)}
+                        </td>
+                        <td className={r.damage ? undefined : "cell-empty"}>
+                          {orDash(r.damage)}
+                        </td>
+                        <td
+                          className={r.odometerMiles === null ? "cell-empty" : undefined}
+                          style={{ textAlign: "right" }}
+                          title={r.odometer ?? undefined}
+                        >
+                          {r.odometerMiles !== null
+                            ? fmtInt(r.odometerMiles)
+                            : (r.odometer ?? "—")}
+                        </td>
+                        <td style={{ textAlign: "right" }}>
+                          {r.currentBid === null ? (
+                            <span className="cell-empty">—</span>
+                          ) : (
+                            money(r.currentBid)
+                          )}
+                        </td>
+                        <td style={{ textAlign: "right" }} className="muted">
+                          {money(r.retailValue)}
+                        </td>
+                        <td className={r.yardState ? undefined : "cell-empty"}>
+                          {orDash(r.yardState)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                {!loading && !rows.length && !err && (
+                  <EmptyState
+                    title="No lots match these filters"
+                    hint={
+                      activeCount > 0
+                        ? "Remove a filter or widen the range to see more."
+                        : "The catalog is empty. Run a crawl from the Jobs page."
+                    }
+                    action={
+                      activeCount > 0 ? (
+                        <button className="btn sm" onClick={clearAll}>
+                          Clear all filters
+                        </button>
+                      ) : undefined
+                    }
+                  />
+                )}
+              </div>
             </div>
 
             <div className="pager">
+              <span className="range-text">
+                Page {page} of {pages}
+              </span>
+              <div className="spacer" style={{ flex: 1 }} />
               <button
-                className="btn"
+                className="btn sm"
+                disabled={page <= 1 || loading}
+                onClick={() => setPage(1)}
+              >
+                First
+              </button>
+              <button
+                className="btn sm"
                 disabled={page <= 1 || loading}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
               >
                 Prev
               </button>
-              <span className="muted">
-                {fmtInt(start)}–{fmtInt(end)} of {fmtInt(total)}
-              </span>
               <button
-                className="btn"
+                className="btn sm"
                 disabled={page >= pages || loading}
                 onClick={() => setPage((p) => p + 1)}
               >
                 Next
               </button>
+              <button
+                className="btn sm"
+                disabled={page >= pages || loading}
+                onClick={() => setPage(pages)}
+              >
+                Last
+              </button>
             </div>
           </main>
         </div>
       </div>
+
       {selLot && <LotDrawer lotNumber={selLot} onClose={() => setSelLot(null)} />}
     </>
   );
 }
+
+/* ------------------------------------------------------------------ drawer */
 
 function LotDrawer({
   lotNumber,
@@ -439,6 +697,7 @@ function LotDrawer({
   useEffect(() => {
     let alive = true;
     setData(null);
+    setErr(null);
     fetch(`/api/lot?lot=${encodeURIComponent(lotNumber)}`)
       .then(async (r) => {
         const d = await r.json();
@@ -451,12 +710,6 @@ function LotDrawer({
     };
   }, [lotNumber]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   const imgs = useMemo<string[]>(() => {
     const raw = data?.lot?.images;
     if (!Array.isArray(raw)) return [];
@@ -467,105 +720,201 @@ function LotDrawer({
   }, [data]);
 
   const L = data?.lot;
+  const title = L
+    ? `${L.year ?? ""} ${L.make ?? ""} ${L.model ?? ""}`.trim() || lotNumber
+    : lotNumber;
+
+  const veh = L
+    ? [L.trim, L.bodyStyle, L.engine, L.drive, L.fuel, L.color]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
 
   return (
-    <div className="drawer-backdrop" onClick={onClose}>
-      <div className="drawer" onClick={(e) => e.stopPropagation()}>
-        <div className="row" style={{ justifyContent: "space-between" }}>
-          <div>
-            <h2>{L ? `${L.year ?? ""} ${L.make ?? ""} ${L.model ?? ""}`.trim() || lotNumber : lotNumber}</h2>
-            <div className="muted mono" style={{ fontSize: 12 }}>
-              Lot {lotNumber}
+    <Drawer
+      title={title}
+      sub={
+        <>
+          <span className="mono">Lot {lotNumber}</span>
+          {veh && <> · {veh}</>}
+        </>
+      }
+      onClose={onClose}
+    >
+      {err && (
+        <div style={{ marginTop: 16 }}>
+          <Alert tone="err">{err}</Alert>
+        </div>
+      )}
+
+      {!L && !err && (
+        <div style={{ marginTop: 20 }} className="stack">
+          <span className="sk w-70" style={{ height: 14 }} />
+          <span className="sk w-40" style={{ height: 14 }} />
+          <span className="sk w-70" style={{ height: 14 }} />
+          <span className="sk w-40" style={{ height: 14 }} />
+        </div>
+      )}
+
+      {L && (
+        <>
+          {/* Price summary reads first: it is the decision variable. */}
+          <div
+            className="kpis"
+            style={{ marginTop: 16, marginBottom: 6, gridTemplateColumns: "repeat(3, 1fr)" }}
+          >
+            <div className="kpi" style={{ padding: "10px 12px" }}>
+              <div className="l">Current bid</div>
+              <div className="v" style={{ fontSize: 19 }}>
+                {money(L.currentBid)}
+              </div>
+            </div>
+            <div className="kpi" style={{ padding: "10px 12px" }}>
+              <div className="l">Retail</div>
+              <div className="v" style={{ fontSize: 19 }}>
+                {money(L.retailValue)}
+              </div>
+            </div>
+            <div className="kpi" style={{ padding: "10px 12px" }}>
+              <div className="l">Buy now</div>
+              <div className="v" style={{ fontSize: 19 }}>
+                {money(L.buyNow)}
+              </div>
             </div>
           </div>
-          <button className="btn sm" onClick={onClose}>
-            Close
-          </button>
-        </div>
 
-        {err && <p style={{ color: "var(--bad)" }}>{err}</p>}
-        {!L && !err && <p className="muted">Loading…</p>}
+          <div className="section-title">Vehicle</div>
+          <dl className="kv">
+            <dt>VIN</dt>
+            <dd className="mono">{orDash(L.vin)}</dd>
+            <dt>Trim</dt>
+            <dd>{orDash(L.trim)}</dd>
+            <dt>Body</dt>
+            <dd>{orDash(L.bodyStyle)}</dd>
+            <dt>Engine</dt>
+            <dd>{orDash(L.engine)}</dd>
+            <dt>Drive</dt>
+            <dd>{orDash(L.drive)}</dd>
+            <dt>Transmission</dt>
+            <dd>{orDash(L.transmission)}</dd>
+            <dt>Fuel</dt>
+            <dd>{orDash(L.fuel)}</dd>
+            <dt>Color</dt>
+            <dd>{orDash(L.color)}</dd>
+            <dt>Odometer</dt>
+            <dd>
+              {L.odometerMiles !== null && L.odometerMiles !== undefined
+                ? `${fmtInt(L.odometerMiles)} mi`
+                : orDash(L.odometer)}
+            </dd>
+          </dl>
 
-        {L && (
-          <>
-            <div className="section-title">Vehicle</div>
-            <dl className="kv">
-              <dt>VIN</dt><dd className="mono">{L.vin ?? "—"}</dd>
-              <dt>Trim</dt><dd>{L.trim ?? "—"}</dd>
-              <dt>Body</dt><dd>{L.bodyStyle ?? "—"}</dd>
-              <dt>Engine</dt><dd>{L.engine ?? "—"}</dd>
-              <dt>Drive</dt><dd>{L.drive ?? "—"}</dd>
-              <dt>Transmission</dt><dd>{L.transmission ?? "—"}</dd>
-              <dt>Fuel</dt><dd>{L.fuel ?? "—"}</dd>
-              <dt>Color</dt><dd>{L.color ?? "—"}</dd>
-              <dt>Odometer</dt><dd>{L.odometer ?? "—"}</dd>
-            </dl>
+          <div className="section-title">Auction</div>
+          <dl className="kv">
+            <dt>Date</dt>
+            <dd>{orDash(L.auctionDate)}</dd>
+            <dt>Yard</dt>
+            <dd>{orDash(L.yardName)}</dd>
+            <dt>State</dt>
+            <dd>{orDash(L.yardState)}</dd>
+            <dt>Title</dt>
+            <dd>
+              {orDash(L.titleType)} / {orDash(L.titleState)}
+            </dd>
+            <dt>Damage</dt>
+            <dd>
+              {orDash(L.damage)}
+              {L.secondaryDamage ? ` / ${L.secondaryDamage}` : ""}
+            </dd>
+            <dt>Condition</dt>
+            <dd>{orDash(L.condition)}</dd>
+            <dt>Min bid</dt>
+            <dd>{money(L.minBid)}</dd>
+            <dt>Bid status</dt>
+            <dd>{orDash(L.bidStatus)}</dd>
+            <dt>Sale status</dt>
+            <dd>{orDash(L.saleStatus)}</dd>
+            <dt>Seller</dt>
+            <dd>{orDash(L.seller)}</dd>
+            <dt>Scraped</dt>
+            <dd className="muted">{ago(L.scrapedAt)}</dd>
+          </dl>
 
-            <div className="section-title">Auction</div>
-            <dl className="kv">
-              <dt>Auction date</dt><dd>{L.auctionDate ?? "—"}</dd>
-              <dt>Yard</dt><dd>{L.yardName ?? "—"}</dd>
-              <dt>State</dt><dd>{L.yardState ?? "—"}</dd>
-              <dt>Title</dt><dd>{L.titleType ?? "—"} / {L.titleState ?? "—"}</dd>
-              <dt>Damage</dt><dd>{L.damage ?? "—"}{L.secondaryDamage ? ` / ${L.secondaryDamage}` : ""}</dd>
-              <dt>Condition</dt><dd>{L.condition ?? "—"}</dd>
-              <dt>Current bid</dt><dd>{money(L.currentBid)}</dd>
-              <dt>Buy now</dt><dd>{money(L.buyNow)}</dd>
-              <dt>Retail value</dt><dd>{money(L.retailValue)}</dd>
-              <dt>Min bid</dt><dd>{money(L.minBid)}</dd>
-              <dt>Bid status</dt><dd>{L.bidStatus ?? "—"}</dd>
-              <dt>Sale status</dt><dd>{L.saleStatus ?? "—"}</dd>
-              <dt>Seller</dt><dd>{L.seller ?? "—"}</dd>
-            </dl>
-
-            <div className="section-title">
-              Images ({L.imageCount ?? 0})
+          <div className="section-title">
+            Images ({L.imageCount ?? 0})
+          </div>
+          {imgs.length === 0 ? (
+            <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>
+              No images stored. Run detail enrichment to fetch them.
+            </p>
+          ) : (
+            <div className="gallery">
+              {imgs.map((u, i) => (
+                <a
+                  key={i}
+                  href={u}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  title="Open full size"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={u}
+                    alt={`Vehicle photo ${i + 1}`}
+                    loading="lazy"
+                    decoding="async"
+                    onError={(e) => {
+                      const el = e.currentTarget;
+                      el.style.display = "none";
+                      el.parentElement?.classList.add("img-broken");
+                      if (el.parentElement) {
+                        el.parentElement.dataset.label = "Photo unavailable";
+                      }
+                    }}
+                  />
+                </a>
+              ))}
             </div>
-            {imgs.length === 0 ? (
-              <p className="muted" style={{ fontSize: 13 }}>No images stored.</p>
-            ) : (
-              <div className="gallery">
-                {imgs.map((u, i) => (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img key={i} src={u} alt="" loading="lazy" />
-                ))}
-              </div>
-            )}
+          )}
 
-            {data?.bids?.length > 0 && (
-              <>
-                <div className="section-title">Bid history</div>
+          {data?.bids?.length > 0 && (
+            <>
+              <div className="section-title">Bid history</div>
+              <div className="tablecard">
                 <table>
                   <thead>
                     <tr>
-                      <th style={{ cursor: "default" }}>When</th>
-                      <th style={{ cursor: "default" }}>Amount</th>
+                      <th>When</th>
+                      <th className="right">Amount</th>
                     </tr>
                   </thead>
                   <tbody>
                     {data.bids.map((b: any, i: number) => (
-                      <tr key={i} style={{ cursor: "default" }}>
-                        <td className="muted">
-                          {new Date(b.ts).toISOString().replace("T", " ").slice(0, 16)}
-                        </td>
-                        <td>{money(b.amount)}</td>
+                      <tr key={i}>
+                        <td className="muted">{stamp(b.ts)}</td>
+                        <td className="right">{money(b.amount)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              </>
-            )}
+              </div>
+            </>
+          )}
 
-            {L.lotUrl && (
-              <p style={{ marginTop: 18 }}>
-                <a href={L.lotUrl} target="_blank" rel="noreferrer noopener">
-                  Open on Copart ↗
-                </a>
-              </p>
-            )}
-          </>
-        )}
-      </div>
-    </div>
+          {L.lotUrl && (
+            <p style={{ marginTop: 18 }}>
+              <a
+                href={L.lotUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+                style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+              >
+                Open on Copart <IconExternal size={13} />
+              </a>
+            </p>
+          )}
+        </>
+      )}
+    </Drawer>
   );
 }

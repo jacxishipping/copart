@@ -1,11 +1,13 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { Alert } from "@/components/ui";
 
 export default function LoginForm() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [show, setShow] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -30,35 +32,63 @@ export default function LoginForm() {
   }
 
   return (
-    <form onSubmit={submit}>
+    <form onSubmit={submit} noValidate>
       <div className="field">
         <label htmlFor="email">Email</label>
         <input
           id="email"
           type="email"
           autoComplete="username"
+          autoFocus
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           required
+          aria-invalid={err ? true : undefined}
         />
       </div>
+
       <div className="field">
         <label htmlFor="password">Password</label>
-        <input
-          id="password"
-          type="password"
-          autoComplete="current-password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          required
-        />
+        <div style={{ position: "relative" }}>
+          <input
+            id="password"
+            type={show ? "text" : "password"}
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            aria-invalid={err ? true : undefined}
+            style={{ paddingRight: 58 }}
+          />
+          <button
+            type="button"
+            className="linkbtn"
+            onClick={() => setShow((v) => !v)}
+            style={{
+              position: "absolute",
+              right: 4,
+              top: "50%",
+              transform: "translateY(-50%)",
+            }}
+            aria-label={show ? "Hide password" : "Show password"}
+          >
+            {show ? "Hide" : "Show"}
+          </button>
+        </div>
       </div>
+
       {err && (
-        <p style={{ color: "var(--bad)", fontSize: 13, margin: "0 0 12px" }}>
-          {err}
-        </p>
+        <div style={{ marginBottom: 12 }}>
+          <Alert tone="err">{err}</Alert>
+        </div>
       )}
-      <button className="btn primary" style={{ width: "100%" }} disabled={busy}>
+
+      <button
+        type="submit"
+        className="btn primary"
+        style={{ width: "100%", minHeight: 38 }}
+        disabled={busy}
+      >
         {busy ? "Signing in…" : "Sign in"}
       </button>
     </form>

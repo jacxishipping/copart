@@ -1,27 +1,12 @@
 import { prisma } from "@/lib/db";
 import { getPrincipal } from "@/lib/auth";
 import { recentRuns } from "@/lib/jobs";
+import { PageHeader } from "@/components/shell";
+import { ago as agoStr, fmtCompact, fmtInt, moneyCompact, pct, tone } from "@/lib/format";
+import { EmptyState } from "@/components/ui";
+import Link from "next/link";
 
 export const dynamic = "force-dynamic";
-
-const fmt = (n: number | null | undefined) =>
-  n === null || n === undefined
-    ? "—"
-    : new Intl.NumberFormat("en-US").format(n);
-
-const money = (n: number | null | undefined) =>
-  n === null || n === undefined
-    ? "—"
-    : "$" + new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(n);
-
-function ago(d: Date | null | undefined) {
-  if (!d) return "never";
-  const s = Math.floor((Date.now() - new Date(d).getTime()) / 1000);
-  if (s < 60) return `${s}s ago`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
-}
 
 export default async function DashboardPage() {
   const p = await getPrincipal();
@@ -46,120 +31,166 @@ export default async function DashboardPage() {
     ]);
 
   const total = lots || 1;
-  const cov = {
-    images: (100 * withImages) / total,
-    enriched: (100 * enriched) / total,
-  };
+  const maxState = Math.max(1, ...states.map((s) => s._count._all));
 
   return (
     <>
-      <div className="topbar">
-        <h1>Overview</h1>
-        <div className="spacer" />
-        <span className="muted" style={{ fontSize: 12.5 }}>
-          Last crawl {ago(agg._max.scrapedAt)}
+      <PageHeader title="Overview" sub="Catalog health at a glance">
+        <span className="muted" style={{ fontSize: 12 }}>
+          Last crawl {agoStr(agg._max.scrapedAt)}
         </span>
-      </div>
+      </PageHeader>
 
       <div className="content">
         <div className="kpis">
           <div className="kpi">
-            <div className="v">{fmt(lots)}</div>
             <div className="l">Lots</div>
-            <div className="s">{fmt(sales)} sales</div>
-          </div>
-          <div className="kpi">
-            <div className="v">{money(agg._sum.currentBid)}</div>
-            <div className="l">Open bid value</div>
-          </div>
-          <div className="kpi">
-            <div className="v">{fmt(enriched)}</div>
-            <div className="l">Enriched</div>
-            <div className="bar">
-              <i style={{ width: `${cov.enriched.toFixed(1)}%` }} />
+            <div className="v" title={fmtInt(lots)}>
+              {fmtCompact(lots)}
+            </div>
+            <div className="s">
+              across {fmtInt(sales)} sales · {fmtInt(states.length)}+ states
             </div>
           </div>
+
           <div className="kpi">
-            <div className="v">{cov.images.toFixed(1)}%</div>
-            <div className="l">Image coverage</div>
+            <div className="l">Open bid value</div>
+            <div className="v">{moneyCompact(agg._sum.currentBid)}</div>
+            <div className="s">sum of current bids</div>
+          </div>
+
+          <div className="kpi">
+            <div className="l">Enriched</div>
+            <div className="v">{pct(enriched, total)}</div>
+            <div className="s">
+              {fmtInt(enriched)} of {fmtInt(lots)}
+            </div>
             <div className="bar">
-              <i style={{ width: `${cov.images.toFixed(1)}%` }} />
+              <i style={{ width: `${Math.min(100, (100 * enriched) / total)}%` }} />
+            </div>
+          </div>
+
+          <div className="kpi">
+            <div className="l">Image coverage</div>
+            <div className="v">{pct(withImages, total)}</div>
+            <div className="s">{fmtInt(withImages)} lots with photos</div>
+            <div className="bar">
+              <i style={{ width: `${Math.min(100, (100 * withImages) / total)}%` }} />
             </div>
           </div>
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1fr", gap: 14 }}>
-          <div className="card">
-            <div className="section-title" style={{ marginTop: 0 }}>
-              Recent job runs
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "minmax(0, 1.5fr) minmax(0, 1fr)",
+            gap: 14,
+            alignItems: "start",
+          }}
+          className="dash-grid"
+        >
+          <div className="card" style={{ padding: 0 }}>
+            <div
+              className="row"
+              style={{
+                justifyContent: "space-between",
+                padding: "14px 18px 12px",
+                borderBottom: "1px solid var(--line)",
+              }}
+            >
+              <strong style={{ fontSize: 13 }}>Recent job runs</strong>
+              <Link href="/jobs" style={{ fontSize: 12 }}>
+                All jobs
+              </Link>
             </div>
             {runs.length === 0 ? (
-              <p className="muted" style={{ fontSize: 13 }}>
-                No runs yet. Start one from the Jobs page.
-              </p>
+              <EmptyState
+                title="No runs yet"
+                hint="Start a crawl from the Jobs page to populate the catalog."
+              />
             ) : (
-              <table>
-                <thead>
-                  <tr>
-                    <th>Job</th>
-                    <th>Status</th>
-                    <th>Started</th>
-                    <th>Lots</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {runs.map((r) => (
-                    <tr key={r.id} style={{ cursor: "default" }}>
-                      <td>{r.jobName}</td>
-                      <td>
-                        <span
-                          className={
-                            "badge " +
-                            (r.status === "success"
-                              ? "good"
-                              : r.status === "failed"
-                                ? "bad"
-                                : r.status === "running"
-                                  ? "warn"
-                                  : "neutral")
-                          }
-                        >
-                          {r.status}
-                        </span>
-                      </td>
-                      <td className="muted">{ago(r.startedAt)}</td>
-                      <td>{fmt(r.lotsWritten)}</td>
+              <div className="tablescroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Job</th>
+                      <th>Status</th>
+                      <th>Started</th>
+                      <th className="right">Lots</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {runs.map((r) => (
+                      <tr key={r.id}>
+                        <td>{r.jobName}</td>
+                        <td>
+                          <span className={"badge " + tone(r.status)}>
+                            {r.status}
+                          </span>
+                        </td>
+                        <td className="muted">{agoStr(r.startedAt)}</td>
+                        <td className="right">{fmtInt(r.lotsWritten)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
 
-          <div className="card">
-            <div className="section-title" style={{ marginTop: 0 }}>
-              Top states
+          <div className="card" style={{ padding: 0 }}>
+            <div
+              style={{
+                padding: "14px 18px 12px",
+                borderBottom: "1px solid var(--line)",
+              }}
+            >
+              <strong style={{ fontSize: 13 }}>Top yard states</strong>
             </div>
-            <table>
-              <tbody>
-                {states.map((s) => (
-                  <tr key={s.yardState ?? "unknown"} style={{ cursor: "default" }}>
-                    <td>{s.yardState || "—"}</td>
-                    <td style={{ textAlign: "right" }} className="muted">
-                      {fmt(s._count._all)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div style={{ padding: "8px 10px 12px" }}>
+              {states.map((s) => (
+                <div
+                  key={s.yardState ?? "unknown"}
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "34px 1fr auto",
+                    gap: 10,
+                    alignItems: "center",
+                    padding: "4px 8px",
+                  }}
+                  title={`${s.yardState ?? "Unknown"}: ${fmtInt(s._count._all)}`}
+                >
+                  <span className="mono muted" style={{ fontSize: 11.5 }}>
+                    {s.yardState || "—"}
+                  </span>
+                  <span className="bar" style={{ marginTop: 0 }}>
+                    <i
+                      style={{ width: `${(100 * s._count._all) / maxState}%` }}
+                    />
+                  </span>
+                  <span
+                    className="num muted"
+                    style={{ fontSize: 11.5, minWidth: 52, textAlign: "right" }}
+                  >
+                    {fmtCompact(s._count._all)}
+                  </span>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 
-        <p className="muted" style={{ fontSize: 12, marginTop: 26 }}>
+        <p className="faint" style={{ fontSize: 11.5, marginTop: 24 }}>
           Signed in as {p?.email}. Data is read from Postgres; jobs run on the
           worker.
         </p>
       </div>
+
+      <style>{`
+        @media (max-width: 1000px) {
+          .dash-grid { grid-template-columns: 1fr !important; }
+        }
+      `}</style>
     </>
   );
 }

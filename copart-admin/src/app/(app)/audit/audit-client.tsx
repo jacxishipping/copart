@@ -1,5 +1,9 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
+import { PageHeader } from "@/components/shell";
+import { Alert, EmptyState, SkeletonRows } from "@/components/ui";
+import { fmtInt, stamp } from "@/lib/format";
+import { IconSearch, IconX } from "@/components/icons";
 
 type Row = {
   id: string;
@@ -18,6 +22,7 @@ export function AuditPage() {
   const [action, setAction] = useState("");
   const [debounced, setDebounced] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -28,6 +33,7 @@ export function AuditPage() {
   }, [action]);
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       const u = new URLSearchParams({ page: String(page), perPage: "60" });
       if (debounced) u.set("action", debounced);
@@ -40,6 +46,8 @@ export function AuditPage() {
       setErr(null);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed");
+    } finally {
+      setLoading(false);
     }
   }, [page, debounced]);
 
@@ -49,55 +57,64 @@ export function AuditPage() {
 
   return (
     <>
-      <div className="topbar">
-        <h1>Audit log</h1>
-        <div className="spacer" />
-        <input
-          placeholder="Filter by action…"
-          value={action}
-          onChange={(e) => setAction(e.target.value)}
-          style={{ width: 220 }}
-        />
-      </div>
+      <PageHeader title="Audit log" sub="Every privileged action, in order">
+        <div className="search" style={{ width: "min(240px, 40vw)" }}>
+          <IconSearch size={15} />
+          <input
+            placeholder="Filter by action…"
+            value={action}
+            onChange={(e) => setAction(e.target.value)}
+            aria-label="Filter by action"
+            style={{ paddingRight: action ? 30 : undefined }}
+          />
+          {action && (
+            <button
+              className="btn ghost icon"
+              style={{ position: "absolute", right: 2, width: 26, minHeight: 26 }}
+              onClick={() => setAction("")}
+              aria-label="Clear filter"
+            >
+              <IconX size={13} />
+            </button>
+          )}
+        </div>
+      </PageHeader>
+
       <div className="content">
-        {err && <p style={{ color: "var(--bad)", fontSize: 13 }}>{err}</p>}
-        <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-          <div style={{ overflow: "auto", maxHeight: "calc(100vh - 232px)" }}>
+        {err && (
+          <div style={{ marginBottom: 12 }}>
+            <Alert tone="err">{err}</Alert>
+          </div>
+        )}
+
+        <div className="tablecard">
+          <div className="tablescroll" style={{ maxHeight: "calc(100vh - 250px)" }}>
             <table>
               <thead>
                 <tr>
-                  <th style={{ cursor: "default" }}>When</th>
-                  <th style={{ cursor: "default" }}>Actor</th>
-                  <th style={{ cursor: "default" }}>Action</th>
-                  <th style={{ cursor: "default" }}>Target</th>
-                  <th style={{ cursor: "default" }}>Detail</th>
+                  <th style={{ width: 150 }}>When</th>
+                  <th>Actor</th>
+                  <th style={{ width: 150 }}>Action</th>
+                  <th>Target</th>
+                  <th>Detail</th>
                 </tr>
               </thead>
               <tbody>
-                {rows.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="muted">
-                      No entries.
-                    </td>
-                  </tr>
-                )}
+                {loading && !rows.length && <SkeletonRows rows={10} cols={5} />}
                 {rows.map((r) => (
-                  <tr key={r.id} style={{ cursor: "default" }}>
-                    <td className="muted">
-                      {new Date(r.createdAt)
-                        .toISOString()
-                        .replace("T", " ")
-                        .slice(0, 19)}
-                    </td>
-                    <td>{r.user?.email ?? "—"}</td>
+                  <tr key={r.id}>
+                    <td className="muted">{stamp(r.createdAt)}</td>
+                    <td>{r.user?.email ?? <span className="faint">system</span>}</td>
                     <td>
-                      <span className="badge neutral">{r.action}</span>
+                      <span className="badge neutral plain mono" style={{ fontSize: 11 }}>
+                        {r.action}
+                      </span>
                     </td>
                     <td className="muted">{r.target ?? "—"}</td>
                     <td
                       className="muted mono"
                       style={{
-                        maxWidth: 380,
+                        maxWidth: 400,
                         overflow: "hidden",
                         textOverflow: "ellipsis",
                       }}
@@ -109,26 +126,40 @@ export function AuditPage() {
                 ))}
               </tbody>
             </table>
+
+            {!loading && rows.length === 0 && !err && (
+              <EmptyState
+                title="No audit entries"
+                hint={
+                  debounced
+                    ? `Nothing matches “${debounced}”.`
+                    : "Actions appear here as users and jobs operate the system."
+                }
+              />
+            )}
           </div>
         </div>
+
         <div className="pager">
+          <span className="range-text">
+            {fmtInt(total)} {total === 1 ? "entry" : "entries"} · page {page} of{" "}
+            {pages}
+          </span>
+          <div style={{ flex: 1 }} />
           <button
             className="btn sm"
-            disabled={page <= 1}
-            onClick={() => setPage((p) => p - 1)}
+            disabled={page <= 1 || loading}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
           >
             Prev
           </button>
           <button
             className="btn sm"
-            disabled={page >= pages}
+            disabled={page >= pages || loading}
             onClick={() => setPage((p) => p + 1)}
           >
             Next
           </button>
-          <span className="muted" style={{ fontSize: 12.5 }}>
-            {new Intl.NumberFormat("en-US").format(total)} entries
-          </span>
         </div>
       </div>
     </>

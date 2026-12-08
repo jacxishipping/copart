@@ -11,9 +11,24 @@ export default async function LoginPage() {
   return (
     <div className="login-wrap">
       <div className="card login-card">
-        <h1>Copart Admin</h1>
-        <p className="sub">Sign in to manage the catalog and jobs.</p>
+        <div className="login-brand">
+          <div className="brand-mark" aria-hidden="true">
+            CA
+          </div>
+          <div className="brand-text">
+            <strong>Copart Admin</strong>
+            <span>Operations console</span>
+          </div>
+        </div>
+
+        <h1>Sign in</h1>
+        <p className="sub">Manage the catalog, run crawls, review activity.</p>
+
         <LoginForm />
+
+        <div className="login-foot">
+          Internal tool. Access is logged.
+        </div>
       </div>
     </div>
   );

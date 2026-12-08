@@ -1,5 +1,9 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
+import { PageHeader } from "@/components/shell";
+import { Alert, Drawer, EmptyState, SkeletonRows, Toast, useToast } from "@/components/ui";
+import { duration, fmtInt, stamp, tone } from "@/lib/format";
+import { IconPlay } from "@/components/icons";
 
 type Run = {
   id: string;
@@ -21,46 +25,39 @@ const JOBS = [
     name: "catalog",
     label: "Full catalog crawl",
     desc: "Walk every sale yard and upsert all lots. Long running.",
+    impact: "heavy",
   },
   {
     name: "incremental",
     label: "Incremental refresh",
     desc: "Refresh recently-changed lots only.",
+    impact: "light",
   },
   {
     name: "enrich",
     label: "Detail enrichment",
     desc: "Fetch images, damage panels, and announcements per lot.",
+    impact: "heavy",
   },
 ];
-
-function badgeFor(s: string) {
-  if (s === "success") return "good";
-  if (s === "failed") return "bad";
-  if (s === "running") return "warn";
-  if (s === "queued") return "neutral";
-  return "neutral";
-}
-
-function dur(a: string | null, b: string | null) {
-  if (!a) return "—";
-  const end = b ? new Date(b).getTime() : Date.now();
-  const s = Math.max(0, Math.floor((end - new Date(a).getTime()) / 1000));
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
-  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
-}
 
 export default function JobsPage() {
   const [runs, setRuns] = useState<Run[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
-  const [msg, setMsg] = useState<{ t: "ok" | "err"; m: string } | null>(null);
   const [openRun, setOpenRun] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const { toast, show } = useToast();
 
   const load = useCallback(async () => {
-    const r = await fetch("/api/jobs");
-    const d = await r.json();
-    if (r.ok) setRuns(d.runs);
+    try {
+      const r = await fetch("/api/jobs");
+      const d = await r.json();
+      if (r.ok) setRuns(d.runs);
+    } catch {
+      /* polling; a missed tick is not worth an error banner */
+    } finally {
+      setLoaded(true);
+    }
   }, []);
 
   useEffect(() => {
@@ -71,7 +68,6 @@ export default function JobsPage() {
 
   async function start(job: string) {
     setBusy(job);
-    setMsg(null);
     try {
       const r = await fetch("/api/jobs", {
         method: "POST",
@@ -80,10 +76,10 @@ export default function JobsPage() {
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error ?? "Failed to queue");
-      setMsg({ t: "ok", m: `Queued ${job}. The worker will pick it up.` });
+      show("ok", `Queued ${job}. The worker will pick it up.`);
       await load();
     } catch (e) {
-      setMsg({ t: "err", m: e instanceof Error ? e.message : "Failed" });
+      show("err", e instanceof Error ? e.message : "Failed");
     } finally {
       setBusy(null);
     }
@@ -95,10 +91,10 @@ export default function JobsPage() {
       const r = await fetch(`/api/jobs/${id}`, { method: "DELETE" });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error ?? "Failed to cancel");
-      setMsg({ t: "ok", m: "Run cancelled." });
+      show("ok", "Run cancelled.");
       await load();
     } catch (e) {
-      setMsg({ t: "err", m: e instanceof Error ? e.message : "Failed" });
+      show("err", e instanceof Error ? e.message : "Failed");
     } finally {
       setBusy(null);
     }
@@ -106,30 +102,21 @@ export default function JobsPage() {
 
   return (
     <>
-      <div className="topbar">
-        <h1>Jobs</h1>
-        <div className="spacer" />
-        <span className="muted" style={{ fontSize: 12 }}>
-          polled every 5s
+      <PageHeader title="Jobs" sub="Crawls run on the worker process">
+        <span className="muted" style={{ fontSize: 11.5 }}>
+          auto-refresh 5s
         </span>
-      </div>
+      </PageHeader>
 
       <div className="content">
-        {msg && (
-          <div
-            className={"toast" + (msg.t === "err" ? " err" : "")}
-            role="status"
-          >
-            {msg.m}
-          </div>
-        )}
+        <Toast toast={toast} />
 
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(270px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
             gap: 12,
-            marginBottom: 8,
+            marginBottom: 20,
           }}
         >
           {JOBS.map((j) => {
@@ -140,8 +127,19 @@ export default function JobsPage() {
             );
             return (
               <div className="card" key={j.name}>
-                <div style={{ fontWeight: 600, marginBottom: 2 }}>{j.label}</div>
-                <p className="muted" style={{ fontSize: 12.5, margin: "0 0 12px" }}>
+                <div
+                  className="row"
+                  style={{ justifyContent: "space-between", marginBottom: 4 }}
+                >
+                  <strong style={{ fontSize: 13.5 }}>{j.label}</strong>
+                  <span className={"badge plain " + (j.impact === "heavy" ? "warn" : "neutral")}>
+                    {j.impact}
+                  </span>
+                </div>
+                <p
+                  className="muted"
+                  style={{ fontSize: 12.5, margin: "0 0 14px", minHeight: 34 }}
+                >
                   {j.desc}
                 </p>
                 <div className="row">
@@ -150,6 +148,7 @@ export default function JobsPage() {
                     disabled={busy !== null || Boolean(active)}
                     onClick={() => start(j.name)}
                   >
+                    <IconPlay size={12} />
                     {active
                       ? active.status === "running"
                         ? "Running…"
@@ -167,33 +166,46 @@ export default function JobsPage() {
                       Cancel
                     </button>
                   )}
+                  {active && (
+                    <span className="faint" style={{ fontSize: 11.5 }}>
+                      {duration(active.startedAt, null)}
+                    </span>
+                  )}
                 </div>
               </div>
             );
           })}
         </div>
 
-        <div className="section-title">Run history</div>
-        <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-          <div style={{ overflow: "auto", maxHeight: "calc(100vh - 400px)" }}>
+        <div className="row" style={{ marginBottom: 10 }}>
+          <strong style={{ fontSize: 13 }}>Run history</strong>
+          <span className="badge neutral plain">{runs.length}</span>
+        </div>
+
+        <div className="tablecard">
+          <div className="tablescroll" style={{ maxHeight: "calc(100vh - 400px)" }}>
             <table>
               <thead>
                 <tr>
-                  <th style={{ cursor: "default" }}>Job</th>
-                  <th style={{ cursor: "default" }}>Status</th>
-                  <th style={{ cursor: "default" }}>Trigger</th>
-                  <th style={{ cursor: "default" }}>By</th>
-                  <th style={{ cursor: "default" }}>Started</th>
-                  <th style={{ cursor: "default" }}>Duration</th>
-                  <th style={{ cursor: "default" }}>Lots</th>
-                  <th style={{ cursor: "default" }}></th>
+                  <th>Job</th>
+                  <th>Status</th>
+                  <th>Trigger</th>
+                  <th>By</th>
+                  <th>Started</th>
+                  <th className="right">Duration</th>
+                  <th className="right">Lots</th>
+                  <th style={{ width: 60 }} />
                 </tr>
               </thead>
               <tbody>
-                {runs.length === 0 && (
+                {!loaded && <SkeletonRows rows={6} cols={8} />}
+                {loaded && runs.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="muted">
-                      No runs yet.
+                    <td colSpan={8} style={{ padding: 0 }}>
+                      <EmptyState
+                        title="No runs yet"
+                        hint="Start a crawl above. Runs appear here within a few seconds."
+                      />
                     </td>
                   </tr>
                 )}
@@ -201,22 +213,17 @@ export default function JobsPage() {
                   <tr key={r.id}>
                     <td>{r.jobName}</td>
                     <td>
-                      <span className={"badge " + badgeFor(r.status)}>
-                        {r.status}
-                      </span>
+                      <span className={"badge " + tone(r.status)}>{r.status}</span>
                     </td>
                     <td className="muted">{r.trigger}</td>
-                    <td className="muted">{r.user?.email ?? "system"}</td>
-                    <td className="muted">
-                      {r.startedAt
-                        ? new Date(r.startedAt)
-                            .toISOString()
-                            .replace("T", " ")
-                            .slice(0, 16)
-                        : "—"}
+                    <td className="muted" title={r.user?.email ?? "system"}>
+                      {r.user?.email ?? "system"}
                     </td>
-                    <td className="muted">{dur(r.startedAt, r.finishedAt)}</td>
-                    <td className="muted">{r.lotsWritten ?? "—"}</td>
+                    <td className="muted">{stamp(r.startedAt)}</td>
+                    <td className="right muted">
+                      {duration(r.startedAt, r.finishedAt)}
+                    </td>
+                    <td className="right muted">{fmtInt(r.lotsWritten)}</td>
                     <td>
                       <button
                         className="btn sm"
@@ -232,16 +239,13 @@ export default function JobsPage() {
           </div>
         </div>
 
-        <p className="muted" style={{ fontSize: 12, marginTop: 14 }}>
+        <p className="faint" style={{ fontSize: 11.5, marginTop: 14 }}>
           Jobs are executed by the worker process, which needs a Browserless CDP
-          endpoint. On Vercel there is no worker — run it on a VPS or Docker host
-          against the same database.
+          endpoint against the same database.
         </p>
       </div>
 
-      {openRun && (
-        <RunDrawer id={openRun} onClose={() => setOpenRun(null)} />
-      )}
+      {openRun && <RunDrawer id={openRun} onClose={() => setOpenRun(null)} />}
     </>
   );
 }
@@ -268,41 +272,60 @@ function RunDrawer({ id, onClose }: { id: string; onClose: () => void }) {
     };
   }, [id]);
 
+  const live = run?.status === "running" || run?.status === "queued";
+
   return (
-    <div className="drawer-backdrop" onClick={onClose}>
-      <div className="drawer" onClick={(e) => e.stopPropagation()}>
-        <div className="row" style={{ justifyContent: "space-between" }}>
-          <h2>{run?.jobName ?? "Run"}</h2>
-          <button className="btn sm" onClick={onClose}>
-            Close
-          </button>
-        </div>
-        {err && <p style={{ color: "var(--bad)" }}>{err}</p>}
-        {run && (
+    <Drawer
+      title={run?.jobName ?? "Run"}
+      sub={
+        run ? (
           <>
-            <dl className="kv">
-              <dt>Status</dt>
-              <dd>
-                <span className={"badge " + badgeFor(run.status)}>
-                  {run.status}
-                </span>
-              </dd>
-              <dt>Exit code</dt>
-              <dd>{run.exitCode ?? "—"}</dd>
-              <dt>Trigger</dt>
-              <dd>{run.trigger}</dd>
-              <dt>Lots seen</dt>
-              <dd>{run.lotsSeen ?? "—"}</dd>
-              <dt>Lots written</dt>
-              <dd>{run.lotsWritten ?? "—"}</dd>
-              <dt>Message</dt>
-              <dd>{run.message ?? "—"}</dd>
-            </dl>
-            <div className="section-title">Log</div>
-            <div className="log">{run.log || "No log output yet."}</div>
+            {run.trigger} · started {stamp(run.startedAt)} ·{" "}
+            {duration(run.startedAt, run.finishedAt)}
+            {live && " (live)"}
           </>
-        )}
-      </div>
-    </div>
+        ) : undefined
+      }
+      onClose={onClose}
+    >
+      {err && (
+        <div style={{ marginTop: 16 }}>
+          <Alert tone="err">{err}</Alert>
+        </div>
+      )}
+
+      {run && (
+        <>
+          <div className="section-title">Summary</div>
+          <dl className="kv">
+            <dt>Status</dt>
+            <dd>
+              <span className={"badge " + tone(run.status)}>{run.status}</span>
+            </dd>
+            <dt>Exit code</dt>
+            <dd>{run.exitCode ?? "—"}</dd>
+            <dt>Lots seen</dt>
+            <dd>{fmtInt(run.lotsSeen)}</dd>
+            <dt>Lots written</dt>
+            <dd>{fmtInt(run.lotsWritten)}</dd>
+            <dt>Finished</dt>
+            <dd>{stamp(run.finishedAt)}</dd>
+            <dt>Message</dt>
+            <dd>
+              {run.message ? (
+                <span className="mono" style={{ fontSize: 12 }}>
+                  {run.message}
+                </span>
+              ) : (
+                <span className="faint">—</span>
+              )}
+            </dd>
+          </dl>
+
+          <div className="section-title">Log output</div>
+          <pre className="log">{run.log || "No log output yet."}</pre>
+        </>
+      )}
+    </Drawer>
   );
 }
