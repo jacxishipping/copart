@@ -43,6 +43,19 @@ const str = (v) => {
   const s = String(v).trim();
   return s === "" ? null : s;
 };
+
+/**
+ * auctionDate is a TEXT column, so sorting is byte order. The scraper has
+ * emitted two spellings — `YYYY-MM-DD HH:MM` and a full ISO string — and a
+ * space sorts before `T`, which put a 17:00 lot ahead of a 02:00 one on the
+ * same day. Normalize on import so the column holds one form.
+ */
+const auctionDate = (v) => {
+  const s = str(v);
+  if (!s) return null;
+  const short = s.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})$/);
+  return short ? `${short[1]}T${short[2]}:00+00:00` : s;
+};
 const dt = (v) => {
   const s = str(v);
   if (!s) return null;
@@ -165,7 +178,7 @@ async function main() {
       rows.map((r) => {
         const data = {
           saleId: saleIdFor(r.sale_id),
-          auctionDate: str(r.auction_date),
+          auctionDate: auctionDate(r.auction_date),
           yard: str(r.yard),
           yardName: str(r.yard_name),
           yardState: str(r.yard_state),

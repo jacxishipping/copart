@@ -639,6 +639,22 @@ th.right {
   color: var(--fg-faint);
 }
 
+/* Marks a lot you can buy outright. Sits next to the bid so the price it
+   relates to is the one it is adjacent to. */
+.buynow-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 14px;
+  vertical-align: 1px;
+}
+
 /* --------------------------------------------------------------- badges */
 
 .badge {

@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   IconArrowDown,
   IconArrowUp,
+  IconBell,
   IconCheck,
   IconDownload,
   IconExternal,
@@ -25,6 +26,8 @@ type Row = {
   odometer: string | null;
   odometerMiles: number | null;
   currentBid: number | null;
+  buyNow: number | null;
+  keysPresent: string | null;
   retailValue: number | null;
   minBid: number | null;
   auctionDate: string | null;
@@ -127,6 +130,9 @@ export default function CatalogPage() {
   const [sel, setSel] = useState<Sel>({});
   const [miles, setMiles] = useState({ min: "", max: "" });
   const [bid, setBid] = useState({ min: "", max: "" });
+  const [buyNow, setBuyNow] = useState({ min: "", max: "" });
+  const [year, setYear] = useState({ min: "", max: "" });
+  const [dates, setDates] = useState({ from: "", to: "" });
 
   const [facets, setFacets] = useState<Record<string, Facet[]>>({});
   const [mileageBands, setMileageBands] = useState<MileageBand[]>([]);
@@ -154,10 +160,17 @@ export default function CatalogPage() {
   }, []);
 
   const [saved, setSaved] = useState<
-    { id: string; name: string; filters: Record<string, string | string[]> }[]
+    {
+      id: string;
+      name: string;
+      filters: Record<string, string | string[]>;
+      alertsOn?: boolean;
+    }[]
   >([]);
   const [savingName, setSavingName] = useState<string | null>(null);
 
+  // Guards against an older /api/lots response overwriting a newer one.
+  const loadSeq = useRef(0);
   const searchRef = useRef<HTMLInputElement>(null);
 
   // Deep links: /lots?lot=123 opens that lot, so a specific car is shareable.
@@ -241,8 +254,11 @@ export default function CatalogPage() {
     () =>
       Object.values(sel).reduce((n, v) => n + v.length, 0) +
       (miles.min || miles.max ? 1 : 0) +
-      (bid.min || bid.max ? 1 : 0),
-    [sel, miles, bid]
+      (bid.min || bid.max ? 1 : 0) +
+      (buyNow.min || buyNow.max ? 1 : 0) +
+      (year.min || year.max ? 1 : 0) +
+      (dates.from || dates.to ? 1 : 0),
+    [sel, miles, bid, buyNow, year, dates]
   );
 
   /** Every active filter as query params, minus pagination. */
@@ -257,8 +273,14 @@ export default function CatalogPage() {
     if (miles.max) u.set("milesMax", miles.max);
     if (bid.min) u.set("bidMin", bid.min);
     if (bid.max) u.set("bidMax", bid.max);
+    if (buyNow.min) u.set("buyNowMin", buyNow.min);
+    if (buyNow.max) u.set("buyNowMax", buyNow.max);
+    if (year.min) u.set("yearMin", year.min);
+    if (year.max) u.set("yearMax", year.max);
+    if (dates.from) u.set("dateFrom", dates.from);
+    if (dates.to) u.set("dateTo", dates.to);
     return u;
-  }, [sort, dir, debouncedQ, enrichedOnly, sel, miles, bid]);
+  }, [sort, dir, debouncedQ, enrichedOnly, sel, miles, bid, buyNow, year, dates]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -266,17 +288,23 @@ export default function CatalogPage() {
     const u = filterParams();
     u.set("page", String(page));
     u.set("perPage", "50");
+    // Responses can arrive out of order: a slow query for an older filter set
+    // can land after a fast one for the current set and repaint the table with
+    // stale rows. Only the newest request may write to state.
+    const seq = ++loadSeq.current;
     try {
       const r = await fetch(`/api/lots?${u}`);
       const d = await r.json();
       if (!r.ok) throw new Error(d.error ?? "Failed to load");
+      if (seq !== loadSeq.current) return;
       setRows(d.rows);
       setTotal(d.total);
       setPages(d.pages);
     } catch (e) {
+      if (seq !== loadSeq.current) return;
       setErr(e instanceof Error ? e.message : "Failed to load");
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [page, filterParams]);
 
@@ -300,7 +328,9 @@ export default function CatalogPage() {
       const r = await fetch("/api/searches", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name, filters: currentFilters() }),
+        // New searches start silent: the user opts in with the bell, so saving
+        // a filter set does not begin sending messages unexpectedly.
+        body: JSON.stringify({ name, filters: currentFilters(), alertsOn: false }),
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error ?? "Could not save");
@@ -308,6 +338,24 @@ export default function CatalogPage() {
       setSavingName(null);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Could not save");
+    }
+  }
+
+  /** Turn delivery for one saved search on or off without re-saving it. */
+  async function toggleSearchAlerts(id: string, alertsOn: boolean) {
+    // Optimistic: the pill flips immediately, and a failure reverts it so the
+    // badge never claims a state the server did not accept.
+    setSaved((s) => s.map((x) => (x.id === id ? { ...x, alertsOn } : x)));
+    try {
+      const r = await fetch("/api/searches", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id, alertsOn }),
+      });
+      if (!r.ok) throw new Error("Could not update alerts");
+    } catch (e) {
+      setSaved((s) => s.map((x) => (x.id === id ? { ...x, alertsOn: !alertsOn } : x)));
+      setErr(e instanceof Error ? e.message : "Could not update alerts");
     }
   }
 
@@ -328,6 +376,9 @@ export default function CatalogPage() {
     const nextSel: Sel = {};
     let nextMiles = { min: "", max: "" };
     let nextBid = { min: "", max: "" };
+    let nextBuyNow = { min: "", max: "" };
+    let nextYear = { min: "", max: "" };
+    let nextDates = { from: "", to: "" };
     const arr = (v: string | string[]) => (Array.isArray(v) ? v : [v]);
     for (const [k, v] of Object.entries(filters)) {
       if (k === "q") {
@@ -343,12 +394,21 @@ export default function CatalogPage() {
       else if (k === "milesMax") nextMiles = { ...nextMiles, max: String(v) };
       else if (k === "bidMin") nextBid = { ...nextBid, min: String(v) };
       else if (k === "bidMax") nextBid = { ...nextBid, max: String(v) };
+      else if (k === "buyNowMin") nextBuyNow = { ...nextBuyNow, min: String(v) };
+      else if (k === "buyNowMax") nextBuyNow = { ...nextBuyNow, max: String(v) };
+      else if (k === "yearMin") nextYear = { ...nextYear, min: String(v) };
+      else if (k === "yearMax") nextYear = { ...nextYear, max: String(v) };
+      else if (k === "dateFrom") nextDates = { ...nextDates, from: String(v) };
+      else if (k === "dateTo") nextDates = { ...nextDates, to: String(v) };
       // Everything else is a facet with the same allowlist as the API.
       else if (Object.hasOwn(FACET_FIELDS, k)) nextSel[k] = arr(v).map(String);
     }
     setSel(nextSel);
     setMiles(nextMiles);
     setBid(nextBid);
+    setBuyNow(nextBuyNow);
+    setYear(nextYear);
+    setDates(nextDates);
     setPage(1);
   }
 
@@ -379,6 +439,9 @@ export default function CatalogPage() {
     setSel({});
     setMiles({ min: "", max: "" });
     setBid({ min: "", max: "" });
+    setBuyNow({ min: "", max: "" });
+    setYear({ min: "", max: "" });
+    setDates({ from: "", to: "" });
     setPage(1);
   }
 
@@ -421,6 +484,33 @@ export default function CatalogPage() {
       label: `Bid: $${bid.min || "0"}–$${bid.max || "∞"}`,
       onRemove: () => {
         setBid({ min: "", max: "" });
+        setPage(1);
+      },
+    });
+  }
+  if (buyNow.min || buyNow.max) {
+    chips.push({
+      label: `Buy Now: $${buyNow.min || "0"}–$${buyNow.max || "∞"}`,
+      onRemove: () => {
+        setBuyNow({ min: "", max: "" });
+        setPage(1);
+      },
+    });
+  }
+  if (year.min || year.max) {
+    chips.push({
+      label: `Year: ${year.min || "any"}–${year.max || "any"}`,
+      onRemove: () => {
+        setYear({ min: "", max: "" });
+        setPage(1);
+      },
+    });
+  }
+  if (dates.from || dates.to) {
+    chips.push({
+      label: `Auction: ${dates.from || "any"} → ${dates.to || "any"}`,
+      onRemove: () => {
+        setDates({ from: "", to: "" });
         setPage(1);
       },
     });
@@ -486,6 +576,22 @@ export default function CatalogPage() {
           Export CSV
         </a>
 
+        {/* The default view sorts by scrapedAt, so it leads with whatever was
+            scraped last. "Ending soon" is the question most buyers actually
+            have: what runs next. */}
+        <button
+          className={`btn ghost sm${sort === "soon" ? " on" : ""}`}
+          onClick={() => {
+            setSort(sort === "soon" ? "scrapedAt" : "soon");
+            setDir("asc");
+            setPage(1);
+          }}
+          aria-pressed={sort === "soon"}
+          title="Upcoming auctions, soonest first"
+        >
+          Ending soon
+        </button>
+
         {/* Save / recall filter sets. Same serializer as the table and export. */}
         {savingName === null ? (
           <button
@@ -538,6 +644,15 @@ export default function CatalogPage() {
                 title="Apply these filters"
               >
                 {sv.name}
+              </button>
+              <button
+                className={`pillx${sv.alertsOn ? " on" : ""}`}
+                onClick={() => void toggleSearchAlerts(sv.id, !sv.alertsOn)}
+                aria-pressed={Boolean(sv.alertsOn)}
+                aria-label={`${sv.alertsOn ? "Disable" : "Enable"} alerts for ${sv.name}`}
+                title={sv.alertsOn ? "Alerts on" : "Alerts off"}
+              >
+                <IconBell size={11} />
               </button>
               <button
                 className="pillx"
@@ -664,6 +779,125 @@ export default function CatalogPage() {
                     }}
                   />
                 </div>
+              </section>
+
+              <section>
+                <div className="facet-title">
+                  Buy Now
+                  {(buyNow.min || buyNow.max) && (
+                    <span className="facet-badge">1</span>
+                  )}
+                </div>
+                <div className="range">
+                  <input
+                    inputMode="numeric"
+                    placeholder="min $"
+                    aria-label="Minimum Buy Now price"
+                    value={buyNow.min}
+                    onChange={(e) => {
+                      setBuyNow((b) => ({ ...b, min: e.target.value }));
+                      setPage(1);
+                    }}
+                  />
+                  <span>–</span>
+                  <input
+                    inputMode="numeric"
+                    placeholder="max $"
+                    aria-label="Maximum Buy Now price"
+                    value={buyNow.max}
+                    onChange={(e) => {
+                      setBuyNow((b) => ({ ...b, max: e.target.value }));
+                      setPage(1);
+                    }}
+                  />
+                </div>
+              </section>
+
+              <section>
+                <div className="facet-title">
+                  Year
+                  {(year.min || year.max) && <span className="facet-badge">1</span>}
+                </div>
+                <div className="range">
+                  <input
+                    inputMode="numeric"
+                    placeholder="from"
+                    aria-label="Earliest year"
+                    value={year.min}
+                    onChange={(e) => {
+                      setYear((y) => ({ ...y, min: e.target.value }));
+                      setPage(1);
+                    }}
+                  />
+                  <span>–</span>
+                  <input
+                    inputMode="numeric"
+                    placeholder="to"
+                    aria-label="Latest year"
+                    value={year.max}
+                    onChange={(e) => {
+                      setYear((y) => ({ ...y, max: e.target.value }));
+                      setPage(1);
+                    }}
+                  />
+                </div>
+              </section>
+
+              <section>
+                <div className="facet-title">
+                  Auction date
+                  {(dates.from || dates.to) && (
+                    <span className="facet-badge">1</span>
+                  )}
+                </div>
+                <div className="range">
+                  <input
+                    type="date"
+                    aria-label="Auctions from"
+                    value={dates.from}
+                    onChange={(e) => {
+                      setDates((d) => ({ ...d, from: e.target.value }));
+                      setPage(1);
+                    }}
+                  />
+                  <span>–</span>
+                  <input
+                    type="date"
+                    aria-label="Auctions until"
+                    value={dates.to}
+                    onChange={(e) => {
+                      setDates((d) => ({ ...d, to: e.target.value }));
+                      setPage(1);
+                    }}
+                  />
+                </div>
+                <form
+                  className="range"
+                  style={{ marginTop: 6 }}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="facet"
+                    onClick={() => {
+                      // A week ahead is the window a buyer actually plans in.
+                      const from = new Date();
+                      const to = new Date(from.getTime() + 7 * 86_400_000);
+                      setDates({
+                        from: from.toISOString().slice(0, 10),
+                        to: to.toISOString().slice(0, 10),
+                      });
+                      setPage(1);
+                    }}
+                  >
+                    <span className="box">
+                      <IconCheck />
+                    </span>
+                    <span className="label">Next 7 days</span>
+                  </button>
+                </form>
               </section>
 
               {FACET_SECTIONS.map((s) => {
@@ -863,6 +1097,17 @@ export default function CatalogPage() {
                             <span className="cell-empty">—</span>
                           ) : (
                             money(r.currentBid)
+                          )}
+                          {/* Only 5.8% of lots have a Buy Now price, so a
+                              column of dashes would be noise. A badge marks
+                              the ones you can actually buy outright. */}
+                          {Number(r.buyNow) > 0 && (
+                            <span
+                              className="buynow-badge"
+                              title={`Buy Now ${money(r.buyNow)}`}
+                            >
+                              BN
+                            </span>
                           )}
                         </td>
                         <td style={{ textAlign: "right" }} className="muted">

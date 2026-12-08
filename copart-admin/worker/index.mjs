@@ -126,6 +126,10 @@ function parseProgress(text) {
  * in a table nothing read. Materialise a per-run config so they take effect.
  */
 const SETTING_KEYS = [
+  // The Settings UI accepts and saves this key; leaving it out of the list made
+  // the control decorative, because the only value the worker ever saw was the
+  // container's BROWSERLESS_URL env var.
+  "browserlessUrl",
   "proxyUrl",
   "requestDelayMin",
   "requestDelayMax",
@@ -210,8 +214,12 @@ async function runOne(run) {
 
   // Settings are per-run, so the config file is regenerated each time.
   let configPath = null;
+  // Declared outside the try so the BROWSERLESS_URL fallback below can read it
+  // even when the config write fails: a failed write should not also stop the
+  // saved browser endpoint from applying.
+  let settings = {};
   try {
-    const settings = await readSettings();
+    settings = await readSettings();
     configPath = writeRunConfig(scraperDir, settings);
   } catch (e) {
     console.error(`[${ts()}] could not build run config:`, e.message);
@@ -227,10 +235,15 @@ async function runOne(run) {
     else argv.unshift("--config", configPath);
   }
 
+  // A URL saved in Settings outranks the container env var: the whole point of
+  // the field is to change browser endpoint without redeploying. Blank falls
+  // back to the env var so an empty save does not disable scraping.
+  const savedBrowserless = String(settings?.browserlessUrl ?? "").trim();
   const env = {
     ...process.env,
     // The scraper honours these for headless/CDP mode.
-    BROWSERLESS_URL: BROWSERLESS || process.env.BROWSERLESS_URL || "",
+    BROWSERLESS_URL:
+      savedBrowserless || BROWSERLESS || process.env.BROWSERLESS_URL || "",
     PYTHONUNBUFFERED: "1",
   };
 
@@ -289,6 +302,25 @@ async function runOne(run) {
   // the operator sees.
   if (code === 0 && !killedByTimeout) {
     await syncToPostgres(run, scraperDir, buffer);
+
+    // Alerts evaluate against the data that was just synced. A failure here
+    // must not mark a successful scrape as failed: the catalog is updated and
+    // the alert is retried on the next run.
+    try {
+      // Both are plain ESM because the worker image ships `worker/`, `prisma/`,
+      // `scripts/`, and `shared/` — it has no `src/` and no TypeScript loader.
+      const { evaluateAlerts } = await import("../shared/alerts.mjs");
+      const { deliver } = await import("../shared/notify.mjs");
+      const res = await evaluateAlerts(prisma, deliver, { via: "sync" });
+      appendLog(
+        run.id,
+        `\n${ts()} alerts: ${res.created} new, ${res.sent} sent, ` +
+          `${res.failed} failed, ${res.skipped} awaiting a channel\n`,
+        buffer
+      );
+    } catch (e) {
+      appendLog(run.id, `\n${ts()} alerts failed: ${e.message}\n`, buffer);
+    }
   }
 
   await prisma.jobRun.update({

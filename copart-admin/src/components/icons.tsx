@@ -154,6 +154,13 @@ export const IconStar = (p: P) => (
   </Svg>
 );
 
+export const IconBell = (p: P) => (
+  <Svg {...p}>
+    <path d="M6 9a6 6 0 1 1 12 0c0 4 1.5 5.5 2 6H4c.5-.5 2-2 2-6z" />
+    <path d="M10 18a2 2 0 0 0 4 0" />
+  </Svg>
+);
+
 export const IconSliders = (p: P) => (
   <Svg {...p}>
     <path d="M4 7h10M18 7h2M4 17h2M10 17h10" />

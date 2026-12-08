@@ -105,3 +105,37 @@ export async function DELETE(req: Request) {
     );
   }
 }
+
+/**
+ * Toggle alerts on an existing saved search.
+ *
+ * Without this the `alertsOn` flag could only be set at creation time, so a
+ * search saved before the user had a delivery target was stuck silent.
+ */
+export async function PATCH(req: Request) {
+  try {
+    const p = await requireRole("viewer");
+    const body = await req.json().catch(() => ({}));
+    const id = String(body?.id ?? "");
+    const alertsOn = Boolean(body?.alertsOn);
+    if (!id) {
+      return NextResponse.json({ error: "id is required" }, { status: 400 });
+    }
+    // Scoped by userId: one user cannot change another's saved search.
+    const res = await prisma.savedSearch.updateMany({
+      where: { id, userId: p.userId },
+      data: { alertsOn },
+    });
+    if (res.count === 0) {
+      return NextResponse.json({ error: "not found" }, { status: 404 });
+    }
+    await audit(p, "search.alerts", id, { alertsOn });
+    return NextResponse.json({ ok: true, alertsOn });
+  } catch (e) {
+    const status = e instanceof HttpError ? e.status : 500;
+    return NextResponse.json(
+      { error: e instanceof Error ? e.message : "error" },
+      { status }
+    );
+  }
+}

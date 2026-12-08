@@ -43,6 +43,8 @@ export async function GET(req: Request) {
           odometer: true,
           odometerMiles: true,
           currentBid: true,
+          buyNow: true,
+          keysPresent: true,
           retailValue: true,
           minBid: true,
           auctionDate: true,

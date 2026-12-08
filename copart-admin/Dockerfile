@@ -72,6 +72,10 @@ COPY --from=pybase /usr/local/bin /usr/local/bin
 COPY scraper ./scraper
 COPY admin/worker ./admin/worker
 COPY admin/prisma ./admin/prisma
+# shared/ holds the query and alert logic the worker and the panel both use.
+# It is plain ESM with no build step because this image has no TypeScript
+# loader and does not copy src/.
+COPY admin/shared ./admin/shared
 # The worker runs the importer after each scrape to push the scraper's SQLite
 # catalog into Postgres; without these the sync step cannot execute.
 COPY admin/scripts ./admin/scripts

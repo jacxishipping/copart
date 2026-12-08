@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/shell";
 import { Alert, Toast, useToast } from "@/components/ui";
 import { IconCheck } from "@/components/icons";
+import { DeliveryTargets } from "./delivery-targets";
 
 type Job = {
   name: string;
@@ -269,6 +270,8 @@ export default function SettingsClient({
                 </button>
               </div>
             </section>
+
+            <DeliveryTargets />
 
             <section className="card">
               <h2 className="card-title">Schedule</h2>

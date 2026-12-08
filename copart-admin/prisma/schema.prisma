@@ -25,6 +25,8 @@ model User {
   runs          JobRun[]
   savedSearches SavedSearch[]
   watches       Watch[]
+  alerts        Alert[]
+  webhooks      Webhook[]
 
   @@index([email])
 }
@@ -250,4 +252,57 @@ model LotPrice {
   lot        Lot      @relation(fields: [lotNumber], references: [lotNumber], onDelete: Cascade)
 
   @@index([lotNumber, observedAt])
+}
+
+/**
+ * A delivered or deliverable alert.
+ * Created by the worker when a watch hits its target price or a saved search
+ * gains new matching lots. `dedupeKey` keeps the same condition from firing on
+ * every scrape: one alert per subject per condition per day.
+ */
+model Alert {
+  id        String    @id @default(cuid())
+  userId    String
+  kind      String // watch_target | search_match
+  subject   String // lotNumber or saved search id
+  title     String
+  body      String?
+  /**
+   * Null until a delivery target accepted it.
+   */
+  sentAt    DateTime?
+  error     String?
+  /**
+   * Stable per-day identity so a repeated scrape cannot spam the user.
+   */
+  dedupeKey String    @unique
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([sentAt])
+}
+
+/**
+ * User-configured delivery endpoint. One row per channel; the URL holds a
+ * secret and is never returned by the API in full.
+ */
+model Webhook {
+  id        String   @id @default(cuid())
+  userId    String
+  /**
+   * discord | slack | telegram | generic
+   */
+  kind      String
+  url       String
+  /**
+   * Telegram needs a chat id; other channels leave this null.
+   */
+  chatId    String?
+  enabled   Boolean  @default(true)
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([enabled])
 }
