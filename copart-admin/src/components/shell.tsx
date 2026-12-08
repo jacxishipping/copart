@@ -12,6 +12,7 @@ import {
   IconPlay,
   IconSliders,
   IconStar,
+  IconBell,
   IconUsers,
 } from "@/components/icons";
 import { useRouter } from "next/navigation";
@@ -19,7 +20,7 @@ import { useRouter } from "next/navigation";
 export type NavItem = {
   href: string;
   label: string;
-  icon: "gauge" | "grid" | "play" | "users" | "list" | "star" | "sliders";
+  icon: "gauge" | "grid" | "play" | "users" | "list" | "star" | "bell" | "sliders";
 };
 
 const ICONS = {
@@ -29,6 +30,7 @@ const ICONS = {
   users: IconUsers,
   list: IconList,
   star: IconStar,
+  bell: IconBell,
   sliders: IconSliders,
 };
 

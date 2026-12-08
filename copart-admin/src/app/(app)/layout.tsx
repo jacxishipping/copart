@@ -8,6 +8,7 @@ const NAV: (NavItem & { admin?: boolean; operator?: boolean })[] = [
   { href: "/dashboard", label: "Overview", icon: "gauge" },
   { href: "/lots", label: "Catalog", icon: "grid" },
   { href: "/watchlist", label: "Watchlist", icon: "star" },
+  { href: "/alerts", label: "Alerts", icon: "bell" },
   { href: "/jobs", label: "Jobs", icon: "play" },
   { href: "/settings", label: "Settings", icon: "sliders", operator: true },
   { href: "/users", label: "Users", icon: "users", admin: true },
