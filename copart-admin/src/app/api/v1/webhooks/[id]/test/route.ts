@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { audit } from "@/lib/auth";
-import { deliver } from "@/lib/notify";
+import { deliverWithRetry } from "@/lib/notify";
 import { ApiV1Error, corsPreflight, withApiV1 } from "@/lib/api-v1";
 
 export const runtime = "nodejs";
@@ -24,7 +24,7 @@ export function POST(
       throw new ApiV1Error(404, "WEBHOOK_NOT_FOUND", `Webhook ${id} not found.`);
     }
 
-    const res = await deliver(
+    const res = await deliverWithRetry(
       {
         kind: hook.kind as never,
         url: hook.url,
@@ -33,7 +33,26 @@ export function POST(
       },
       "Copart API test webhook",
       "Delivery succeeded. Signed payloads use X-Copart-Signature and X-Copart-Timestamp.",
-      { event: "webhook_test", data: { webhookId: hook.id } }
+      {
+        event: "webhook_test",
+        maxAttempts: 1,
+        data: { webhookId: hook.id },
+        onAttempt: async (info) => {
+          await prisma.webhookDelivery
+            .create({
+              data: {
+                webhookId: hook.id,
+                event: "webhook_test",
+                status: info.ok ? "success" : "failed",
+                statusCode: info.status ?? null,
+                attempt: info.attempt,
+                durationMs: info.durationMs,
+                error: info.error ? String(info.error).slice(0, 300) : null,
+              },
+            })
+            .catch(() => {});
+        },
+      }
     );
 
     await audit(

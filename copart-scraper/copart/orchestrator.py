@@ -53,7 +53,12 @@ class Orchestrator:
             return False
 
     # ------------------------------------------------------------------
-    async def full_run(self) -> dict:
+    async def full_run(
+        self,
+        max_yards: int | None = None,
+        yards: list[str] | None = None,
+        states: list[str] | None = None,
+    ) -> dict:
         t0 = time.time()
         await self.browser.start()
         if not await self.verify_access():
@@ -62,11 +67,31 @@ class Orchestrator:
 
         # 1. discover all upcoming sales from the live calendar
         sales = await self.scraper.discover_sales()
-        yards = sorted({s.yard_number for s in sales if s.yard_number})
         for s in sales:
             self.store.upsert_sale(s)
 
-        log.info("scraping %d yards from %d sales", len(yards), len(sales))
+        yard_filter = {str(y).strip() for y in (yards or []) if str(y).strip()}
+        state_filter = {str(st).strip().upper() for st in (states or []) if str(st).strip()}
+
+        filtered_sales = sales
+        if state_filter:
+            filtered_sales = [
+                s for s in filtered_sales
+                if (s.state or "").strip().upper() in state_filter
+                or any(
+                    (s.yard_name or "").upper().startswith(f"{st} ")
+                    or (s.yard_name or "").upper().startswith(f"{st}-")
+                    for st in state_filter
+                )
+            ]
+        target_yards = sorted({s.yard_number for s in filtered_sales if s.yard_number})
+        if yard_filter:
+            # Explicit yard numbers work even if not currently on the upcoming calendar
+            target_yards = sorted(yard_filter)
+        if max_yards:
+            target_yards = target_yards[:max_yards]
+
+        log.info("scraping %d yards from %d sales", len(target_yards), len(sales))
         sem = asyncio.Semaphore(self.s.max_lot_workers)
         done = {"yards": 0}
 
@@ -81,11 +106,11 @@ class Orchestrator:
                         self.store.upsert_lot(lot)
                     done["yards"] += 1
                     log.info("yard %s captured: %d lots (%d/%d yards)",
-                             yn, len(lots), done["yards"], len(yards))
+                             yn, len(lots), done["yards"], len(target_yards))
                 except Exception as e:
                     log.error("yard %s failed: %s", yn, e)
 
-        await asyncio.gather(*(one_yard(y) for y in yards))
+        await asyncio.gather(*(one_yard(y) for y in target_yards))
 
         # PHASE 2: bounded enrichment pass over stored lots (resumable)
         if not self._stop.is_set() and self.s.enrich_details:
@@ -96,7 +121,7 @@ class Orchestrator:
 
         return {
             "sales": len(sales),
-            "yards": len(yards),
+            "yards": len(target_yards),
             "yards_completed": done["yards"],
             "lots_total": self.store.lot_count(),
             "elapsed_s": round(time.time() - t0, 1),
@@ -185,18 +210,33 @@ class Orchestrator:
         log.info("enrichment pass done: %d lots", n)
         return n
 
-    async def incremental(self, max_yards: int | None = None) -> dict:
+    async def incremental(
+        self,
+        max_yards: int | None = None,
+        yards: list[str] | None = None,
+        states: list[str] | None = None,
+    ) -> dict:
         """Re-poll known yards for bid changes (cheap).
 
         Only bid columns are written, so phase-2 enrichment is preserved.
         """
         await self.browser.start()
-        rows, cols = self.store._query(
-            "SELECT DISTINCT yard_number FROM sales"
-        )
-        yards = [r[0] for r in rows if r[0]]
+        yard_filter = [str(y).strip() for y in (yards or []) if str(y).strip()]
+        state_filter = {str(st).strip().upper() for st in (states or []) if str(st).strip()}
+        if yard_filter:
+            target_yards = sorted(set(yard_filter))
+        elif state_filter:
+            rows, _ = self.store._query(
+                "SELECT DISTINCT yard, yard_state FROM lots WHERE yard<>''"
+            )
+            target_yards = sorted(
+                {r[0] for r in rows if r[0] and (r[1] or "").strip().upper() in state_filter}
+            )
+        else:
+            rows, _ = self.store._query("SELECT DISTINCT yard_number FROM sales")
+            target_yards = [r[0] for r in rows if r[0]]
         if max_yards:
-            yards = yards[:max_yards]
+            target_yards = target_yards[:max_yards]
         t0 = time.time()
         changed = 0
         sem = asyncio.Semaphore(self.s.max_lot_workers)
@@ -218,10 +258,10 @@ class Orchestrator:
                 except Exception as e:
                     log.warning("incremental yard %s: %s", yn, e)
 
-        await asyncio.gather(*(one(y) for y in yards))
+        await asyncio.gather(*(one(y) for y in target_yards))
         await self.fetcher.stop()
         await self.browser.stop()
-        return {"yards": len(yards), "bid_updates": changed,
+        return {"yards": len(target_yards), "bid_updates": changed,
                 "elapsed_s": round(time.time() - t0, 1)}
 
     async def refresh_lots(self, lot_numbers: list[str]) -> dict:

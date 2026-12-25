@@ -34,6 +34,7 @@ export type ApiPrincipal = {
   scopes: ApiScope[];
   apiKeyId: string | null;
   rateLimitPerMin: number;
+  monthlyQuota: number | null;
   authMethod: "api_key" | "session";
 };
 
@@ -87,6 +88,7 @@ export async function authenticateApiRequest(
       scopes: row.scopes as ApiScope[],
       apiKeyId: row.id,
       rateLimitPerMin: row.rateLimitPerMin,
+      monthlyQuota: row.monthlyQuota ?? null,
       authMethod: "api_key",
     };
   }
@@ -117,6 +119,7 @@ export async function authenticateApiRequest(
     scopes,
     apiKeyId: null,
     rateLimitPerMin: DEFAULT_RATE_LIMIT_PER_MIN * 2,
+    monthlyQuota: null,
     authMethod: "session",
   };
 }

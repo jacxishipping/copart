@@ -10,11 +10,20 @@ export {
   isSafeWebhookUrl,
   signWebhookPayload,
   deliver,
+  deliverWithRetry,
   maskUrl,
 } from "../../shared/notify.mjs";
 
 export type WebhookKind = "discord" | "slack" | "telegram" | "generic";
-export type WebhookEvent = "watch_target" | "search_match" | "lot_refreshed";
+export type WebhookEvent =
+  | "watch_target"
+  | "search_match"
+  | "lot_refreshed"
+  | "bid_changed"
+  | "auction_starting_soon"
+  | "buy_now_dropped"
+  | "lot_sold"
+  | "job_completed";
 export type Delivery = {
   kind: WebhookKind;
   url: string;

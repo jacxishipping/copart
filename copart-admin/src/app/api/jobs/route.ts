@@ -6,6 +6,9 @@ import {
   enqueue,
   hasActiveRun,
   isJobName,
+  parseRefreshLotNumbers,
+  parseStatesFilter,
+  parseYardsFilter,
   recentRuns,
 } from "@/lib/jobs";
 
@@ -15,11 +18,27 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     await requireRole("viewer");
-    const [runs, jobs] = await Promise.all([
+    const [runs, jobs, hb] = await Promise.all([
       recentRuns(40),
       prisma.job.findMany({ orderBy: { name: "asc" } }),
+      prisma.workerHeartbeat.findUnique({ where: { id: "default" } }).catch(() => null),
     ]);
-    return NextResponse.json({ runs, jobs });
+    const workerOnline =
+      Boolean(hb) && Date.now() - hb!.lastSeenAt.getTime() < 60_000;
+    return NextResponse.json({
+      runs,
+      jobs,
+      worker: hb
+        ? {
+            online: workerOnline,
+            status: workerOnline ? hb.status : "offline",
+            currentJobName: workerOnline ? hb.currentJobName : null,
+            currentRunId: workerOnline ? hb.currentRunId : null,
+            hostname: hb.hostname,
+            lastSeenAt: hb.lastSeenAt,
+          }
+        : { online: false, status: "offline", lastSeenAt: null },
+    });
   } catch (e) {
     const status = e instanceof HttpError ? e.status : 500;
     return NextResponse.json(
@@ -38,7 +57,7 @@ export async function POST(req: Request) {
     if (!isJobName(name)) {
       return NextResponse.json({ error: "Unknown job" }, { status: 400 });
     }
-    if (await hasActiveRun(name)) {
+    if (name !== "refresh" && (await hasActiveRun(name))) {
       return NextResponse.json(
         { error: `${JOB_DEFS[name].label} is already queued or running.` },
         { status: 409 }
@@ -47,13 +66,31 @@ export async function POST(req: Request) {
 
     // Only pass through keys the job definition knows about.
     const cfg: Record<string, unknown> = {};
-    if (body?.maxLots !== undefined) {
-      const n = Number(body.maxLots);
-      if (Number.isFinite(n) && n > 0) cfg.maxLots = Math.min(n, 500_000);
-    }
-    if (body?.maxYards !== undefined) {
-      const n = Number(body.maxYards);
-      if (Number.isFinite(n) && n > 0) cfg.maxYards = Math.min(n, 1_000);
+    if (name === "refresh") {
+      const parsed = parseRefreshLotNumbers(body?.lotNumbers);
+      if (!parsed.ok) {
+        return NextResponse.json({ error: parsed.error }, { status: 400 });
+      }
+      cfg.lotNumbers = parsed.lotNumbers;
+    } else {
+      if (body?.maxLots !== undefined) {
+        const n = Number(body.maxLots);
+        if (Number.isFinite(n) && n > 0) cfg.maxLots = Math.min(n, 500_000);
+      }
+      if (body?.maxYards !== undefined) {
+        const n = Number(body.maxYards);
+        if (Number.isFinite(n) && n > 0) cfg.maxYards = Math.min(n, 1_000);
+      }
+      if (Array.isArray(body?.yards) && body.yards.length) {
+        const y = parseYardsFilter(body.yards);
+        if (!y.ok) return NextResponse.json({ error: y.error }, { status: 400 });
+        cfg.yards = y.yards;
+      }
+      if (Array.isArray(body?.states) && body.states.length) {
+        const st = parseStatesFilter(body.states);
+        if (!st.ok) return NextResponse.json({ error: st.error }, { status: 400 });
+        cfg.states = st.states;
+      }
     }
 
     const run = await enqueue(name, {

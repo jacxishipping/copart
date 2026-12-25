@@ -18,13 +18,18 @@ export const WEBHOOK_KINDS = [
   "generic",
 ];
 
-/** @typedef {"watch_target"|"search_match"|"lot_refreshed"} WebhookEvent */
+/** @typedef {"watch_target"|"search_match"|"lot_refreshed"|"bid_changed"|"auction_starting_soon"|"buy_now_dropped"|"lot_sold"|"job_completed"} WebhookEvent */
 
 /** @type {WebhookEvent[]} */
 export const WEBHOOK_EVENTS = [
   "watch_target",
   "search_match",
   "lot_refreshed",
+  "bid_changed",
+  "auction_starting_soon",
+  "buy_now_dropped",
+  "lot_sold",
+  "job_completed",
 ];
 
 /** @param {unknown} v @returns {v is WebhookKind} */
@@ -175,6 +180,63 @@ export async function deliver(d, title, body, opts = {}) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Deliver a webhook with exponential-backoff retries (default 3 attempts).
+ * Optionally invokes `onAttempt` after each try so callers can persist
+ * rows in `WebhookDelivery`.
+ *
+ * @param {Delivery} d
+ * @param {string} title
+ * @param {string} body
+ * @param {{ event?: string, data?: unknown, maxAttempts?: number, onAttempt?: (info: { attempt: number, ok: boolean, status?: number, error?: string, durationMs: number }) => Promise<void> | void }} [opts]
+ * @returns {Promise<DeliveryResult & { attempts: number, durationMs: number }>}
+ */
+export async function deliverWithRetry(d, title, body, opts = {}) {
+  const maxAttempts = Math.min(5, Math.max(1, Number(opts.maxAttempts ?? 3)));
+  let last = { ok: false, error: "not attempted" };
+  let totalDurationMs = 0;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const t0 = Date.now();
+    const res = await deliver(d, title, body, opts);
+    const durationMs = Date.now() - t0;
+    totalDurationMs += durationMs;
+    last = res;
+
+    if (opts.onAttempt) {
+      try {
+        await opts.onAttempt({
+          attempt,
+          ok: res.ok,
+          status: res.status,
+          error: res.error,
+          durationMs,
+        });
+      } catch {
+        /* telemetry failure must never break delivery */
+      }
+    }
+
+    if (res.ok) {
+      return { ...res, attempts: attempt, durationMs: totalDurationMs };
+    }
+
+    // Do not retry 4xx client errors (except 408 / 429) or blocked URLs.
+    if (res.status && res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
+      return { ...res, attempts: attempt, durationMs: totalDurationMs };
+    }
+    if (!res.status && res.error?.includes("not an allowed")) {
+      return { ...res, attempts: attempt, durationMs: totalDurationMs };
+    }
+
+    if (attempt < maxAttempts) {
+      await new Promise((r) => setTimeout(r, 500 * attempt * attempt));
+    }
+  }
+
+  return { ...last, attempts: maxAttempts, durationMs: totalDurationMs };
 }
 
 /** Mask a webhook URL for display: the path itself is the secret. */

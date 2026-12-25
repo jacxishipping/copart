@@ -49,6 +49,7 @@ export function DocsClient({
 
   const [filter, setFilter] = useState("");
   const [selectedId, setSelectedId] = useState(endpoints[0]?.id ?? "");
+  const [snippetTab, setSnippetTab] = useState<"curl" | "ts" | "py">("curl");
   const [apiKey, setApiKey] = useState("");
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [bodyText, setBodyText] = useState("");
@@ -112,19 +113,51 @@ export function DocsClient({
     return queryStr ? `${p}?${queryStr}` : p;
   }, [selected, paramValues]);
 
-  const curlSnippet = useMemo(() => {
-    if (!selected) return "";
+  const codeSnippets = useMemo(() => {
+    if (!selected) return { curl: "", ts: "", py: "" };
     const origin =
       typeof window !== "undefined" ? window.location.origin : "https://your-host";
-    const lines = [`curl -X ${selected.method} "${origin}${resolvedUrl}"`];
-    if (selected.op["x-scope"] !== null) {
-      lines.push(`  -H "Authorization: Bearer ${apiKey || "<YOUR_API_KEY>"}"`);
+    const fullUrl = `${origin}${resolvedUrl}`;
+    const hasAuth = selected.op["x-scope"] !== null;
+    const keyVal = apiKey || "<YOUR_API_KEY>";
+    const hasBody = Boolean(selected.op.requestBody && bodyText.trim() && selected.method !== "GET");
+
+    const curlLines = [`curl -X ${selected.method} "${fullUrl}"`];
+    if (hasAuth) curlLines.push(`  -H "Authorization: Bearer ${keyVal}"`);
+    if (hasBody) {
+      curlLines.push(`  -H "Content-Type: application/json"`);
+      curlLines.push(`  -d '${bodyText.replace(/'/g, "'\\''")}'`);
     }
-    if (selected.op.requestBody && bodyText.trim()) {
-      lines.push(`  -H "Content-Type: application/json"`);
-      lines.push(`  -d '${bodyText.replace(/'/g, "'\\''")}'`);
-    }
-    return lines.join(" \\\n");
+
+    const tsHeaders: string[] = [];
+    if (hasAuth) tsHeaders.push(`    Authorization: "Bearer ${keyVal}",`);
+    if (hasBody) tsHeaders.push(`    "Content-Type": "application/json",`);
+    const ts = [
+      `const res = await fetch("${fullUrl}", {`,
+      `  method: "${selected.method}",`,
+      ...(tsHeaders.length ? [`  headers: {\n${tsHeaders.join("\n")}\n  },`] : []),
+      ...(hasBody ? [`  body: JSON.stringify(${bodyText.trim()}),`] : []),
+      `});`,
+      `const { data, meta, error } = await res.json();`,
+    ].join("\n");
+
+    const pyHeaders: string[] = [];
+    if (hasAuth) pyHeaders.push(`    "Authorization": "Bearer ${keyVal}",`);
+    if (hasBody) pyHeaders.push(`    "Content-Type": "application/json",`);
+    const py = [
+      `import requests`,
+      ``,
+      `res = requests.request(`,
+      `    "${selected.method}",`,
+      `    "${fullUrl}",`,
+      ...(pyHeaders.length ? [`    headers={\n${pyHeaders.join("\n")}\n    },`] : []),
+      ...(hasBody ? [`    json=${bodyText.trim()},`] : []),
+      `    timeout=15,`,
+      `)`,
+      `print(res.status_code, res.json())`,
+    ].join("\n");
+
+    return { curl: curlLines.join(" \\\n"), ts, py };
   }, [selected, resolvedUrl, apiKey, bodyText]);
 
   async function sendRequest() {
@@ -200,7 +233,7 @@ export function DocsClient({
           <div className="faint" style={{ fontSize: 11.5 }}>
             v{spec.info.version} · OpenAPI 3.1
           </div>
-          <div className="row" style={{ gap: 8, marginTop: 10 }}>
+          <div className="row" style={{ gap: 6, marginTop: 10, flexWrap: "wrap" }}>
             <Link href={signedInEmail ? "/api-keys" : "/"} className="btn ghost sm">
               {signedInEmail ? "API Keys" : "Sign in"}
             </Link>
@@ -210,7 +243,14 @@ export function DocsClient({
               rel="noreferrer"
               className="btn ghost sm"
             >
-              openapi.json
+              OpenAPI
+            </a>
+            <a
+              href="/api/v1/postman.json"
+              download="copart-api.postman_collection.json"
+              className="btn ghost sm"
+            >
+              Postman
             </a>
           </div>
         </div>
@@ -383,8 +423,26 @@ export function DocsClient({
             </div>
 
             <div style={{ marginTop: 16 }}>
-              <div className="section-title" style={{ marginTop: 0 }}>
-                cURL
+              <div className="row" style={{ gap: 6, marginBottom: 8 }}>
+                <span className="section-title" style={{ margin: 0, marginRight: 8 }}>
+                  Code snippet
+                </span>
+                {(
+                  [
+                    ["curl", "cURL"],
+                    ["ts", "TypeScript / JS"],
+                    ["py", "Python"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`btn sm ${snippetTab === id ? "primary" : "ghost"}`}
+                    onClick={() => setSnippetTab(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
               <pre
                 className="mono"
@@ -397,7 +455,7 @@ export function DocsClient({
                   background: "var(--surface-2, rgba(128,128,128,0.08))",
                 }}
               >
-                {curlSnippet}
+                {codeSnippets[snippetTab]}
               </pre>
             </div>
 

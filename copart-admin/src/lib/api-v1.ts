@@ -32,7 +32,7 @@ export function corsHeaders(): Record<string, string> {
     "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, X-API-Key, Content-Type",
     "Access-Control-Expose-Headers":
-      "X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-Export-Rows, X-Export-Total, X-Export-Truncated",
+      "X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-Quota-Limit, X-Quota-Remaining, X-Export-Rows, X-Export-Total, X-Export-Truncated",
     "Access-Control-Max-Age": "86400",
   };
 }
@@ -250,6 +250,31 @@ export async function withApiV1(
           },
           { status: 429, headers: baseHeaders }
         );
+      }
+
+      // Optional monthly quota cap per API key (UTC calendar month).
+      if (principal.apiKeyId && principal.monthlyQuota && principal.monthlyQuota > 0) {
+        const now = new Date();
+        const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+        const used = await prisma.apiRequestLog.count({
+          where: { apiKeyId: principal.apiKeyId, createdAt: { gte: monthStart } },
+        });
+        const remaining = Math.max(0, principal.monthlyQuota - used);
+        baseHeaders["X-Quota-Limit"] = String(principal.monthlyQuota);
+        baseHeaders["X-Quota-Remaining"] = String(Math.max(0, remaining - 1));
+        if (used >= principal.monthlyQuota) {
+          logApiRequest(req, url, principal, 429, Date.now() - started);
+          return NextResponse.json(
+            {
+              error: {
+                code: "QUOTA_EXCEEDED",
+                message: `Monthly quota of ${principal.monthlyQuota} requests reached.`,
+              },
+              requestId,
+            },
+            { status: 429, headers: baseHeaders }
+          );
+        }
       }
     }
 

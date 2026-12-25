@@ -48,9 +48,23 @@ type Sched = {
   lastRunAt: string | null;
 };
 
+type WorkerStatus = {
+  online: boolean;
+  status: string;
+  currentJobName?: string | null;
+  currentRunId?: string | null;
+  hostname?: string | null;
+  lastSeenAt: string | null;
+};
+
 export default function JobsPage() {
   const [runs, setRuns] = useState<Run[]>([]);
   const [sched, setSched] = useState<Record<string, Sched>>({});
+  const [worker, setWorker] = useState<WorkerStatus | null>(null);
+  const [targetYards, setTargetYards] = useState("");
+  const [targetStates, setTargetStates] = useState("");
+  const [targetMaxYards, setTargetMaxYards] = useState("");
+  const [refreshLots, setRefreshLots] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [openRun, setOpenRun] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -62,6 +76,7 @@ export default function JobsPage() {
       const d = await r.json();
       if (r.ok) {
         setRuns(d.runs);
+        if (d.worker) setWorker(d.worker);
         // Jobs only exist once a run has been enqueued, so key on name and
         // fall back to "never scheduled" for jobs with no row yet.
         const map: Record<string, Sched> = {};
@@ -91,14 +106,40 @@ export default function JobsPage() {
   async function start(job: string) {
     setBusy(job);
     try {
+      const body: Record<string, unknown> = { job };
+      if (job === "catalog" || job === "incremental") {
+        const yards = targetYards
+          .split(/[\s,]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const states = targetStates
+          .split(/[\s,]+/)
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean);
+        const maxY = Number(targetMaxYards);
+        if (yards.length) body.yards = yards;
+        if (states.length) body.states = states;
+        if (Number.isFinite(maxY) && maxY > 0) body.maxYards = Math.trunc(maxY);
+      } else if (job === "refresh") {
+        const lotNumbers = refreshLots
+          .split(/[\s,]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (!lotNumbers.length) {
+          throw new Error("Enter at least one numeric lot number to refresh.");
+        }
+        body.lotNumbers = lotNumbers;
+      }
+
       const r = await fetch("/api/jobs", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ job }),
+        body: JSON.stringify(body),
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error ?? "Failed to queue");
       show("ok", `Queued ${job}. The worker will pick it up.`);
+      if (job === "refresh") setRefreshLots("");
       await load();
     } catch (e) {
       show("err", e instanceof Error ? e.message : "Failed");
@@ -125,13 +166,100 @@ export default function JobsPage() {
   return (
     <>
       <PageHeader title="Jobs" sub="Crawls run on the worker process">
-        <span className="muted" style={{ fontSize: 11.5 }}>
-          auto-refresh 5s
-        </span>
+        <div className="row" style={{ gap: 10 }}>
+          {worker && (
+            <span
+              className={`badge ${worker.online ? "ok" : "err"}`}
+              title={
+                worker.lastSeenAt
+                  ? `Last heartbeat ${stamp(worker.lastSeenAt)}${worker.hostname ? ` (${worker.hostname})` : ""}`
+                  : "No heartbeat received yet"
+              }
+            >
+              {worker.online
+                ? worker.currentJobName
+                  ? `Worker: running ${worker.currentJobName}`
+                  : "Worker: online (idle)"
+                : "Worker: offline"}
+            </span>
+          )}
+          <span className="muted" style={{ fontSize: 11.5 }}>
+            auto-refresh 5s
+          </span>
+        </div>
       </PageHeader>
 
       <div className="content">
         <Toast toast={toast} />
+
+        <div className="card" style={{ marginBottom: 16 }}>
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+              gap: 10,
+              alignItems: "end",
+            }}
+          >
+            <div>
+              <label htmlFor="t-yards">Target yards (optional)</label>
+              <input
+                id="t-yards"
+                className="input mono"
+                placeholder="e.g. 855, 12"
+                value={targetYards}
+                onChange={(e) => setTargetYards(e.target.value)}
+                style={{ width: "100%" }}
+              />
+            </div>
+            <div>
+              <label htmlFor="t-states">Target states (optional)</label>
+              <input
+                id="t-states"
+                className="input mono"
+                placeholder="e.g. CA, TX"
+                value={targetStates}
+                onChange={(e) => setTargetStates(e.target.value)}
+                style={{ width: "100%" }}
+              />
+            </div>
+            <div>
+              <label htmlFor="t-maxy">Max yards cap (optional)</label>
+              <input
+                id="t-maxy"
+                className="input mono"
+                type="number"
+                min={1}
+                max={1000}
+                placeholder="e.g. 5"
+                value={targetMaxYards}
+                onChange={(e) => setTargetMaxYards(e.target.value)}
+                style={{ width: "100%" }}
+              />
+            </div>
+            <div>
+              <label htmlFor="t-lots">On-demand lot refresh</label>
+              <div className="row" style={{ gap: 6 }}>
+                <input
+                  id="t-lots"
+                  className="input mono"
+                  placeholder="77057916, 67277156"
+                  value={refreshLots}
+                  onChange={(e) => setRefreshLots(e.target.value)}
+                  style={{ flex: 1 }}
+                />
+                <button
+                  type="button"
+                  className="btn primary sm"
+                  disabled={busy !== null}
+                  onClick={() => start("refresh")}
+                >
+                  Refresh
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
 
         <div
           style={{

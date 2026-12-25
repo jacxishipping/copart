@@ -95,6 +95,8 @@ model Lot {
   specialBid      Float?
   bidStatus       String?
   saleStatus      String?
+  soldPrice       Float?
+  soldAt          DateTime?
   imageCount      Int?
   images          Json?
   vin             String?
@@ -132,6 +134,7 @@ model Lot {
   @@index([saleId])
   @@index([condition])
   @@index([titleType])
+  @@index([soldPrice])
 }
 
 model Bid {
@@ -314,13 +317,33 @@ model Webhook {
   /**
    * Subscribed event types: watch_target | search_match | lot_refreshed.
    */
-  events    String[] @default(["watch_target", "search_match"])
-  enabled   Boolean  @default(true)
-  createdAt DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  events     String[]          @default(["watch_target", "search_match"])
+  enabled    Boolean           @default(true)
+  createdAt  DateTime          @default(now())
+  user       User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deliveries WebhookDelivery[]
 
   @@index([userId])
   @@index([enabled])
+}
+
+/**
+ * Audit trail of outbound webhook delivery attempts (with retries and HTTP status).
+ */
+model WebhookDelivery {
+  id         String   @id @default(cuid())
+  webhookId  String
+  event      String
+  status     String // success | failed
+  statusCode Int?
+  attempt    Int      @default(1)
+  durationMs Int      @default(0)
+  error      String?
+  createdAt  DateTime @default(now())
+  webhook    Webhook  @relation(fields: [webhookId], references: [id], onDelete: Cascade)
+
+  @@index([webhookId, createdAt])
+  @@index([createdAt])
 }
 
 // ----------------------------------------------------------------- API keys
@@ -337,6 +360,7 @@ model ApiKey {
   keyHash         String          @unique
   scopes          String[]
   rateLimitPerMin Int             @default(120)
+  monthlyQuota    Int?
   lastUsedAt      DateTime?
   expiresAt       DateTime?
   revokedAt       DateTime?
@@ -367,4 +391,48 @@ model ApiRequestLog {
 
   @@index([apiKeyId, createdAt])
   @@index([createdAt])
+}
+
+// ------------------------------------------------ worker health & VIN cache
+
+/**
+ * Live worker process heartbeat so the dashboard, /jobs, and /api/v1/health
+ * can report whether copart-worker is online, idle, or running a job.
+ */
+model WorkerHeartbeat {
+  id             String   @id @default("default")
+  hostname       String?
+  pid            Int?
+  status         String   @default("idle") // idle | running | stopping
+  currentRunId   String?
+  currentJobName String?
+  startedAt      DateTime @default(now())
+  lastSeenAt     DateTime @default(now())
+  meta           Json?
+}
+
+/**
+ * Cached NHTSA vPIC VIN decode & recall lookup results (7-day TTL).
+ */
+model VinDecodeCache {
+  vin               String   @id
+  make              String?
+  model             String?
+  modelYear         String?
+  trim              String?
+  bodyClass         String?
+  vehicleType       String?
+  engineCylinders   String?
+  displacementL     String?
+  fuelType          String?
+  driveType         String?
+  transmissionStyle String?
+  manufacturer      String?
+  plantCountry      String?
+  gvwr              String?
+  recalls           Json?
+  raw               Json?
+  fetchedAt         DateTime @default(now())
+
+  @@index([fetchedAt])
 }

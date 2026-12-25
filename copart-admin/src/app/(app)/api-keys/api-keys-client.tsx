@@ -11,13 +11,22 @@ type ApiKeyRow = {
   prefix: string;
   scopes: string[];
   rateLimitPerMin: number;
+  monthlyQuota: number | null;
   lastUsedAt: string | null;
   expiresAt: string | null;
   revokedAt: string | null;
   createdAt: string;
   requests24h: number;
+  requestsMonth: number;
   status: "active" | "revoked" | "expired";
   user?: { email: string; role: string };
+};
+
+type EndpointStat = {
+  method: string;
+  path: string;
+  requests7d: number;
+  avgDurationMs: number;
 };
 
 type LogRow = {
@@ -49,6 +58,7 @@ export function ApiKeysClient({
 }) {
   const [keys, setKeys] = useState<ApiKeyRow[]>([]);
   const [logs, setLogs] = useState<LogRow[]>([]);
+  const [topEndpoints, setTopEndpoints] = useState<EndpointStat[]>([]);
   const [showAll, setShowAll] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -61,6 +71,7 @@ export function ApiKeysClient({
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<string[]>(["read"]);
   const [rateLimit, setRateLimit] = useState("120");
+  const [monthlyQuota, setMonthlyQuota] = useState("");
   const [expiresInDays, setExpiresInDays] = useState("");
 
   const load = useCallback(async () => {
@@ -70,6 +81,7 @@ export function ApiKeysClient({
       if (!r.ok) throw new Error(d.error ?? "Failed to load API keys");
       setKeys(d.keys ?? []);
       setLogs(d.recentLogs ?? []);
+      setTopEndpoints(d.topEndpoints ?? []);
       setErr(null);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed");
@@ -101,6 +113,7 @@ export function ApiKeysClient({
           name,
           scopes,
           rateLimitPerMin: Number(rateLimit) || 120,
+          monthlyQuota: monthlyQuota ? Number(monthlyQuota) : null,
           expiresInDays: expiresInDays ? Number(expiresInDays) : null,
         }),
       });
@@ -110,6 +123,7 @@ export function ApiKeysClient({
       setName("");
       setScopes(["read"]);
       setRateLimit("120");
+      setMonthlyQuota("");
       setExpiresInDays("");
       setAdding(false);
       show("ok", `Created API key "${d.apiKey.name}"`);
@@ -282,6 +296,18 @@ export function ApiKeysClient({
                   />
                 </div>
                 <div>
+                  <label htmlFor="ak-mq">Monthly quota (optional)</label>
+                  <input
+                    id="ak-mq"
+                    type="number"
+                    min={1}
+                    placeholder="Unlimited"
+                    value={monthlyQuota}
+                    onChange={(e) => setMonthlyQuota(e.target.value)}
+                    style={{ width: "100%" }}
+                  />
+                </div>
+                <div>
                   <label htmlFor="ak-exp">Expiration</label>
                   <select
                     id="ak-exp"
@@ -348,6 +374,7 @@ export function ApiKeysClient({
                   {showAll && <th>Owner</th>}
                   <th>Scopes</th>
                   <th className="right">Limit/min</th>
+                  <th className="right">Month / Quota</th>
                   <th className="right">Req (24h)</th>
                   <th>Last used</th>
                   <th>Status</th>
@@ -377,6 +404,10 @@ export function ApiKeysClient({
                       </div>
                     </td>
                     <td className="right mono">{k.rateLimitPerMin}</td>
+                    <td className="right mono">
+                      {k.requestsMonth.toLocaleString()}
+                      {k.monthlyQuota ? ` / ${k.monthlyQuota.toLocaleString()}` : " / ∞"}
+                    </td>
                     <td className="right mono">{k.requests24h}</td>
                     <td className="muted">{orDash(stamp(k.lastUsedAt))}</td>
                     <td>
@@ -426,6 +457,36 @@ export function ApiKeysClient({
             </table>
           </div>
         </div>
+
+        {topEndpoints.length > 0 && (
+          <>
+            <div className="section-title">Top endpoints (7 days)</div>
+            <div className="tablecard" style={{ marginBottom: 16 }}>
+              <div className="tablescroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Method</th>
+                      <th>Endpoint</th>
+                      <th className="right">Requests (7d)</th>
+                      <th className="right">Avg latency</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {topEndpoints.map((e) => (
+                      <tr key={`${e.method}-${e.path}`}>
+                        <td className="mono">{e.method}</td>
+                        <td className="mono">{e.path}</td>
+                        <td className="right mono">{e.requests7d.toLocaleString()}</td>
+                        <td className="right mono muted">{e.avgDurationMs} ms</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        )}
 
         <div className="section-title">Recent API requests</div>
         <div className="tablecard">

@@ -209,6 +209,17 @@ async function main() {
           specialBid: num(r.special_bid),
           bidStatus: str(r.bid_status),
           saleStatus: str(r.sale_status),
+          ...(() => {
+            const ex = json(r.extra);
+            const curBid = num(r.current_bid);
+            const isSold =
+              Boolean(ex && typeof ex === "object" && ex.lot_sold === true) ||
+              /sold/i.test(String(r.sale_status ?? ""));
+            if (isSold && curBid !== null && curBid > 0) {
+              return { soldPrice: curBid, soldAt: dt(r.scraped_at) ?? new Date() };
+            }
+            return {};
+          })(),
           imageCount: num(r.image_count),
           images: json(r.images),
           vin: str(r.vin),

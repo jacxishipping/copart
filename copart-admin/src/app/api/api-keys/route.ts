@@ -21,10 +21,14 @@ export async function GET(req: Request) {
     const u = new URL(req.url);
     const showAll = u.searchParams.get("all") === "1" && atLeast(p.role, "admin");
     const since24h = new Date(Date.now() - 24 * 3600_000);
+    const since7d = new Date(Date.now() - 7 * 86_400_000);
+    const nowDate = new Date();
+    const monthStart = new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), 1));
+    const scopeWhere = showAll ? {} : { userId: p.userId };
 
-    const [keys, usage24h, recentLogs] = await Promise.all([
+    const [keys, usage24h, usageMonth, endpointStats, recentLogs] = await Promise.all([
       prisma.apiKey.findMany({
-        where: showAll ? {} : { userId: p.userId },
+        where: scopeWhere,
         orderBy: { createdAt: "desc" },
         select: {
           id: true,
@@ -33,6 +37,7 @@ export async function GET(req: Request) {
           prefix: true,
           scopes: true,
           rateLimitPerMin: true,
+          monthlyQuota: true,
           lastUsedAt: true,
           expiresAt: true,
           revokedAt: true,
@@ -42,15 +47,24 @@ export async function GET(req: Request) {
       }),
       prisma.apiRequestLog.groupBy({
         by: ["apiKeyId"],
-        where: {
-          apiKeyId: { not: null },
-          createdAt: { gte: since24h },
-          ...(showAll ? {} : { userId: p.userId }),
-        },
+        where: { apiKeyId: { not: null }, createdAt: { gte: since24h }, ...scopeWhere },
         _count: { _all: true },
       }),
+      prisma.apiRequestLog.groupBy({
+        by: ["apiKeyId"],
+        where: { apiKeyId: { not: null }, createdAt: { gte: monthStart }, ...scopeWhere },
+        _count: { _all: true },
+      }),
+      prisma.apiRequestLog.groupBy({
+        by: ["method", "path"],
+        where: { createdAt: { gte: since7d }, ...scopeWhere },
+        _count: { _all: true },
+        _avg: { durationMs: true },
+        orderBy: { _count: { path: "desc" } },
+        take: 15,
+      }),
       prisma.apiRequestLog.findMany({
-        where: showAll ? {} : { userId: p.userId },
+        where: scopeWhere,
         orderBy: { createdAt: "desc" },
         take: 40,
         select: {
@@ -66,15 +80,20 @@ export async function GET(req: Request) {
       }),
     ]);
 
-    const counts = new Map<string, number>();
+    const counts24h = new Map<string, number>();
     for (const row of usage24h) {
-      if (row.apiKeyId) counts.set(row.apiKeyId, row._count._all);
+      if (row.apiKeyId) counts24h.set(row.apiKeyId, row._count._all);
+    }
+    const countsMonth = new Map<string, number>();
+    for (const row of usageMonth) {
+      if (row.apiKeyId) countsMonth.set(row.apiKeyId, row._count._all);
     }
 
     const now = Date.now();
     const formattedKeys = keys.map((k) => ({
       ...k,
-      requests24h: counts.get(k.id) ?? 0,
+      requests24h: counts24h.get(k.id) ?? 0,
+      requestsMonth: countsMonth.get(k.id) ?? 0,
       status: k.revokedAt
         ? "revoked"
         : k.expiresAt && k.expiresAt.getTime() <= now
@@ -85,6 +104,12 @@ export async function GET(req: Request) {
     return NextResponse.json({
       keys: formattedKeys,
       allowedScopes: allowedScopesForRole(p.role),
+      topEndpoints: endpointStats.map((e) => ({
+        method: e.method,
+        path: e.path,
+        requests7d: e._count._all,
+        avgDurationMs: Math.round(e._avg.durationMs ?? 0),
+      })),
       recentLogs,
     });
   } catch (e) {
@@ -117,6 +142,22 @@ export async function POST(req: Request) {
     const rateLimitPerMin = Number.isFinite(rlRaw)
       ? Math.min(MAX_RATE_LIMIT_PER_MIN, Math.max(1, Math.trunc(rlRaw)))
       : DEFAULT_RATE_LIMIT_PER_MIN;
+
+    let monthlyQuota: number | null = null;
+    if (
+      body?.monthlyQuota !== undefined &&
+      body?.monthlyQuota !== null &&
+      body?.monthlyQuota !== ""
+    ) {
+      const mq = Number(body.monthlyQuota);
+      if (!Number.isFinite(mq) || mq < 1 || mq > 100_000_000) {
+        return NextResponse.json(
+          { error: "monthlyQuota must be between 1 and 100,000,000" },
+          { status: 400 }
+        );
+      }
+      monthlyQuota = Math.trunc(mq);
+    }
 
     let expiresAt: Date | null = null;
     if (body?.expiresInDays !== undefined && body?.expiresInDays !== null && body?.expiresInDays !== "") {
@@ -151,6 +192,7 @@ export async function POST(req: Request) {
         keyHash,
         scopes: scopeRes.scopes,
         rateLimitPerMin,
+        monthlyQuota,
         expiresAt,
       },
       select: {
@@ -159,6 +201,7 @@ export async function POST(req: Request) {
         prefix: true,
         scopes: true,
         rateLimitPerMin: true,
+        monthlyQuota: true,
         expiresAt: true,
         createdAt: true,
       },

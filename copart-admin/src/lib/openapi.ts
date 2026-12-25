@@ -58,6 +58,7 @@ const LOT_FILTER_PARAMS: OpenApiParam[] = [
   { name: "dir", in: "query", description: "Sort direction", schema: { type: "string", enum: ["asc", "desc"], default: "desc" } },
   { name: "page", in: "query", description: "Page number (1-based)", schema: { type: "integer", default: 1 } },
   { name: "perPage", in: "query", description: "Items per page (1-200)", schema: { type: "integer", default: 50 } },
+  { name: "cursor", in: "query", description: "Keyset cursor (last lotNumber from meta.nextCursor) for fast deep pagination", schema: { type: "string" } },
 ];
 
 const AUTH_REQUIRED: Array<Record<string, string[]>> = [
@@ -101,6 +102,41 @@ export function buildOpenApiSpec(serverUrl = "") {
           "200": { description: "Connected (or unconfigured status)" },
           "502": { description: "Browserless endpoint unreachable or rejected handshake" },
         },
+      },
+    },
+    "/api/v1/health/proxy": {
+      post: {
+        tags: ["System"],
+        summary: "Test outbound connectivity through configured or supplied proxy",
+        description: "Tests HTTP CONNECT or SOCKS5 proxy connectivity and returns masked proxy URL, latency, and detected exit IP.",
+        security: AUTH_REQUIRED,
+        "x-scope": "jobs",
+        requestBody: {
+          required: false,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  url: { type: "string", description: "Optional override proxy URL (http/https/socks5)" },
+                },
+              },
+              example: { url: "http://user:pass@proxy.example.com:8080" },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Connected (or unconfigured status)" },
+          "502": { description: "Proxy unreachable or rejected handshake" },
+        },
+      },
+    },
+    "/api/v1/postman.json": {
+      get: {
+        tags: ["System"],
+        summary: "Download ready-to-import Postman v2.1 collection",
+        "x-scope": null,
+        responses: { "200": { description: "Postman v2.1 JSON collection" } },
       },
     },
 
@@ -220,6 +256,60 @@ export function buildOpenApiSpec(serverUrl = "") {
       },
     },
 
+    "/api/v1/lots/{lotNumber}/estimate": {
+      get: {
+        tags: ["Lots"],
+        summary: "Calculate Copart out-the-door fees, equity, and recommended max bid",
+        description: "Computes Copart buyer fee tier, virtual live-bid fee, gate/environmental/title fees, optional shipping, estimated equity vs retailValue, and recommended max bid for a target margin.",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "lotNumber", in: "path", required: true, description: "Copart lot number", schema: { type: "string" }, example: "77057916" },
+          { name: "bid", in: "query", description: "Override bid amount in USD (defaults to lot currentBid)", schema: { type: "number" } },
+          { name: "shipping", in: "query", description: "Estimated tow/transport shipping cost in USD", schema: { type: "number" } },
+          { name: "targetMarginPct", in: "query", description: "Target margin below retailValue % (default 35)", schema: { type: "number", default: 35 } },
+        ],
+        responses: { "200": { description: "Full out-the-door fee breakdown and buy-now estimate" }, "404": { description: "Lot not found" } },
+      },
+    },
+    "/api/v1/deals": {
+      get: {
+        tags: ["Market Intelligence"],
+        summary: "Find top undervalued Copart deals scored 0-100",
+        description: "Scores active lots by net out-the-door discount below retailValue plus condition and keys bonuses.",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "minDiscountPct", in: "query", description: "Minimum net discount % (default 25)", schema: { type: "number", default: 25 } },
+          { name: "minRetail", in: "query", description: "Minimum retailValue USD (default 5000)", schema: { type: "number", default: 5000 } },
+          { name: "maxBid", in: "query", description: "Maximum currentBid USD", schema: { type: "number" } },
+          { name: "shipping", in: "query", description: "Estimated shipping USD included in net cost", schema: { type: "number", default: 0 } },
+          { name: "make", in: "query", description: "Filter by make", schema: { type: "string" } },
+          { name: "state", in: "query", description: "Filter by yard state", schema: { type: "string" } },
+          { name: "damage", in: "query", description: "Filter by primary damage", schema: { type: "string" } },
+          { name: "page", in: "query", description: "Page number", schema: { type: "integer", default: 1 } },
+          { name: "perPage", in: "query", description: "Items per page (1-100)", schema: { type: "integer", default: 25 } },
+        ],
+        responses: { "200": { description: "Scored deals list with fee breakdown" } },
+      },
+    },
+    "/api/v1/market/comps": {
+      get: {
+        tags: ["Market Intelligence"],
+        summary: "Get active & sold market comparables and price percentiles",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "make", in: "query", required: true, description: "Vehicle make", schema: { type: "string" }, example: "TOYOTA" },
+          { name: "model", in: "query", required: true, description: "Vehicle model", schema: { type: "string" }, example: "CAMRY" },
+          { name: "year", in: "query", description: "Center model year", schema: { type: "integer" }, example: "2021" },
+          { name: "yearDelta", in: "query", description: "± year window (default 2)", schema: { type: "integer", default: 2 } },
+          { name: "damage", in: "query", description: "Optional damage filter", schema: { type: "string" } },
+          { name: "limit", in: "query", description: "Max sample comps returned (1-50)", schema: { type: "integer", default: 15 } },
+        ],
+        responses: { "200": { description: "Percentile stats (avg/median/p25/p75/sold) and sample comps" }, "400": { description: "Missing make/model" } },
+      },
+    },
     "/api/v1/vin/{vin}": {
       get: {
         tags: ["VIN"],
@@ -232,6 +322,20 @@ export function buildOpenApiSpec(serverUrl = "") {
           { name: "fields", in: "query", description: "summary or full", schema: { type: "string", enum: ["summary", "full"], default: "summary" } },
         ],
         responses: { "200": { description: "Matching lots" }, "400": { description: "Invalid VIN" } },
+      },
+    },
+
+    "/api/v1/vin/{vin}/decode": {
+      get: {
+        tags: ["VIN"],
+        summary: "Decode a VIN via NHTSA vPIC + open safety recalls (7-day cache)",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "vin", in: "path", required: true, description: "Full 17-character or 6+ char prefix VIN", schema: { type: "string" }, example: "4T1BF1FK5GU123456" },
+          { name: "refresh", in: "query", description: "Set to 1 to bypass 7-day cache", schema: { type: "string", enum: ["1"] } },
+        ],
+        responses: { "200": { description: "Decoded vehicle specs and open NHTSA recalls" }, "400": { description: "Invalid VIN" } },
       },
     },
 
@@ -577,6 +681,21 @@ export function buildOpenApiSpec(serverUrl = "") {
       },
     },
 
+    "/api/v1/webhooks/{id}/deliveries": {
+      get: {
+        tags: ["Webhooks"],
+        summary: "List outbound delivery attempts, HTTP statuses, and errors for a webhook",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "id", in: "path", required: true, description: "Webhook ID", schema: { type: "string" } },
+          { name: "page", in: "query", description: "Page number", schema: { type: "integer", default: 1 } },
+          { name: "perPage", in: "query", description: "Items per page (1-100)", schema: { type: "integer", default: 30 } },
+        ],
+        responses: { "200": { description: "Paginated delivery attempt log" }, "404": { description: "Not found" } },
+      },
+    },
+
     "/api/v1/jobs": {
       get: {
         tags: ["Jobs"],
@@ -602,6 +721,8 @@ export function buildOpenApiSpec(serverUrl = "") {
                   job: { type: "string", enum: ["catalog", "incremental", "enrich", "refresh"] },
                   maxLots: { type: "integer" },
                   maxYards: { type: "integer" },
+                  yards: { type: "array", items: { type: "string" }, maxItems: 100 },
+                  states: { type: "array", items: { type: "string" }, maxItems: 60 },
                   lotNumbers: { type: "array", items: { type: "string" }, maxItems: 50 },
                 },
               },
@@ -673,5 +794,81 @@ export function buildOpenApiSpec(serverUrl = "") {
       },
     },
     paths,
+  };
+}
+
+/** Generate a Postman v2.1.0 collection directly from the live OpenAPI spec. */
+export function buildPostmanCollection(serverUrl = "https://your-host") {
+  const spec = buildOpenApiSpec(serverUrl);
+  const byTag = new Map<string, unknown[]>();
+
+  for (const [rawPath, ops] of Object.entries(spec.paths)) {
+    for (const [m, op] of Object.entries(ops)) {
+      const method = m.toUpperCase();
+      const tag = op.tags?.[0] ?? "General";
+      const pathWithVars = rawPath.replace(/\{([^}]+)\}/g, ":$1");
+      const pathParams = (op.parameters ?? [])
+        .filter((p) => p.in === "path")
+        .map((p) => ({
+          key: p.name,
+          value: p.example ?? "",
+          description: p.description,
+        }));
+      const queryParams = (op.parameters ?? [])
+        .filter((p) => p.in === "query")
+        .map((p) => ({
+          key: p.name,
+          value: p.example ?? "",
+          description: p.description,
+          disabled: !p.required,
+        }));
+      const exBody = op.requestBody?.content?.["application/json"]?.example;
+
+      const item = {
+        name: `${method} ${rawPath.replace(/^\/api\/v1/, "")} — ${op.summary}`,
+        request: {
+          method,
+          header: exBody ? [{ key: "Content-Type", value: "application/json" }] : [],
+          url: {
+            raw: `{{baseUrl}}${pathWithVars}`,
+            host: ["{{baseUrl}}"],
+            path: pathWithVars.replace(/^\//, "").split("/"),
+            ...(queryParams.length ? { query: queryParams } : {}),
+            ...(pathParams.length ? { variable: pathParams } : {}),
+          },
+          ...(exBody
+            ? {
+                body: {
+                  mode: "raw",
+                  raw: JSON.stringify(exBody, null, 2),
+                  options: { raw: { language: "json" } },
+                },
+              }
+            : {}),
+          description: op.description ?? op.summary,
+        },
+      };
+
+      const folder = byTag.get(tag) ?? [];
+      folder.push(item);
+      byTag.set(tag, folder);
+    }
+  }
+
+  return {
+    info: {
+      name: spec.info.title,
+      description: spec.info.description,
+      schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    },
+    auth: {
+      type: "bearer",
+      bearer: [{ key: "token", value: "{{apiKey}}", type: "string" }],
+    },
+    variable: [
+      { key: "baseUrl", value: serverUrl || "https://your-host" },
+      { key: "apiKey", value: "cpk_live_REPLACE_ME" },
+    ],
+    item: [...byTag.entries()].map(([name, item]) => ({ name, item })),
   };
 }

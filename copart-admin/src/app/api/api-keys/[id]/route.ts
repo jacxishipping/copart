@@ -49,6 +49,20 @@ export async function PATCH(
       }
       data.rateLimitPerMin = Math.trunc(rl);
     }
+    if (body?.monthlyQuota !== undefined) {
+      if (body.monthlyQuota === null || body.monthlyQuota === "") {
+        data.monthlyQuota = null;
+      } else {
+        const mq = Number(body.monthlyQuota);
+        if (!Number.isFinite(mq) || mq < 1 || mq > 100_000_000) {
+          return NextResponse.json(
+            { error: "monthlyQuota must be 1..100000000 or null" },
+            { status: 400 }
+          );
+        }
+        data.monthlyQuota = Math.trunc(mq);
+      }
+    }
     if (body?.revoke === true && !existing.revokedAt) {
       data.revokedAt = new Date();
     }
@@ -62,6 +76,7 @@ export async function PATCH(
         prefix: true,
         scopes: true,
         rateLimitPerMin: true,
+        monthlyQuota: true,
         lastUsedAt: true,
         expiresAt: true,
         revokedAt: true,

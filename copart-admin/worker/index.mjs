@@ -13,9 +13,11 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { buildJobArgv, JOB_TIMEOUT_MIN } from "../shared/jobs.mjs";
+import { deliverWithRetry } from "../shared/notify.mjs";
 
 const prisma = new PrismaClient();
 
@@ -103,11 +105,9 @@ function parseProgress(text) {
  * in a table nothing read. Materialise a per-run config so they take effect.
  */
 const SETTING_KEYS = [
-  // The Settings UI accepts and saves this key; leaving it out of the list made
-  // the control decorative, because the only value the worker ever saw was the
-  // container's BROWSERLESS_URL env var.
   "browserlessUrl",
   "proxyUrl",
+  "proxyPool",
   "requestDelayMin",
   "requestDelayMax",
   "maxLotWorkers",
@@ -136,8 +136,17 @@ function writeRunConfig(scraperDir, settings) {
     base = {};
   }
 
-  if (typeof settings.proxyUrl === "string" && settings.proxyUrl) {
-    base.proxy_server = settings.proxyUrl;
+  if (typeof settings.proxyUrl === "string") {
+    base.proxy_server = settings.proxyUrl.trim() || null;
+  }
+  if (typeof settings.proxyPool === "string") {
+    const list = settings.proxyPool
+      .split(/[\r\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    base.proxy_pool = list;
+  } else if (Array.isArray(settings.proxyPool)) {
+    base.proxy_pool = settings.proxyPool.map((s) => String(s).trim()).filter(Boolean);
   }
   const dMin = Number(settings.requestDelayMin);
   const dMax = Number(settings.requestDelayMax);
@@ -353,6 +362,43 @@ async function runOne(run) {
     data: { lastRunAt: new Date() },
   });
 
+  // Notify subscribed webhooks with `job_completed` event (fire-and-forget).
+  try {
+    const finalStatus = killedByTimeout ? "failed" : code === 0 ? "success" : "failed";
+    const hooks = await prisma.webhook.findMany({
+      where: { enabled: true, events: { has: "job_completed" } },
+      take: 25,
+    });
+    for (const h of hooks) {
+      await deliverWithRetry(
+        { kind: h.kind, url: h.url, chatId: h.chatId, secret: h.secret ?? null },
+        `Scraper job "${jobName}" ${finalStatus}`,
+        `Run ${run.id} finished with exit code ${code}.`,
+        {
+          event: "job_completed",
+          data: { runId: run.id, jobName, status: finalStatus, exitCode: code },
+          onAttempt: async (info) => {
+            await prisma.webhookDelivery
+              .create({
+                data: {
+                  webhookId: h.id,
+                  event: "job_completed",
+                  status: info.ok ? "success" : "failed",
+                  statusCode: info.status ?? null,
+                  attempt: info.attempt,
+                  durationMs: info.durationMs,
+                  error: info.error ? String(info.error).slice(0, 300) : null,
+                },
+              })
+              .catch(() => {});
+          },
+        }
+      );
+    }
+  } catch (e) {
+    console.error(`[${ts()}] job_completed webhook error:`, e.message);
+  }
+
   console.log(`[${ts()}] run ${run.id} finished code=${code}`);
 }
 
@@ -508,6 +554,61 @@ async function reconcileOnBoot() {
   console.log(`[${ts()}] reconciled ${orphans.length} orphaned run(s)`);
 }
 
+const WORKER_STARTED_AT = new Date();
+const WORKER_HOST = os.hostname();
+const HEARTBEAT_MS = Number(process.env.WORKER_HEARTBEAT_MS ?? 15_000);
+const RETENTION_DAYS = Number(process.env.LOG_RETENTION_DAYS ?? 30);
+let activeRunState = { status: "idle", currentRunId: null, currentJobName: null };
+let lastPruneDay = null;
+
+async function writeHeartbeat() {
+  try {
+    await prisma.workerHeartbeat.upsert({
+      where: { id: "default" },
+      create: {
+        id: "default",
+        hostname: WORKER_HOST,
+        pid: process.pid,
+        status: activeRunState.status,
+        currentRunId: activeRunState.currentRunId,
+        currentJobName: activeRunState.currentJobName,
+        startedAt: WORKER_STARTED_AT,
+        lastSeenAt: new Date(),
+      },
+      update: {
+        hostname: WORKER_HOST,
+        pid: process.pid,
+        status: activeRunState.status,
+        currentRunId: activeRunState.currentRunId,
+        currentJobName: activeRunState.currentJobName,
+        lastSeenAt: new Date(),
+      },
+    });
+  } catch {
+    /* transient DB error: retry on next tick */
+  }
+}
+
+async function pruneOldTelemetry() {
+  const day = new Date().toISOString().slice(0, 10);
+  if (lastPruneDay === day) return;
+  lastPruneDay = day;
+  const cutoff = new Date(Date.now() - RETENTION_DAYS * 86_400_000);
+  try {
+    const [reqRes, delRes] = await Promise.all([
+      prisma.apiRequestLog.deleteMany({ where: { createdAt: { lt: cutoff } } }),
+      prisma.webhookDelivery.deleteMany({ where: { createdAt: { lt: cutoff } } }),
+    ]);
+    if (reqRes.count || delRes.count) {
+      console.log(
+        `[${ts()}] pruned telemetry >${RETENTION_DAYS}d: apiRequestLogs=${reqRes.count} webhookDeliveries=${delRes.count}`
+      );
+    }
+  } catch (e) {
+    console.error(`[${ts()}] telemetry prune error:`, e.message);
+  }
+}
+
 async function claim() {
   // Recover runs whose worker died mid-flight.
   const stale = await prisma.jobRun.findMany({
@@ -539,7 +640,14 @@ async function claim() {
       orderBy: { createdAt: "asc" },
     }));
   if (!next) return false;
-  await runOne(next);
+  activeRunState = { status: "running", currentRunId: next.id, currentJobName: next.jobName };
+  await writeHeartbeat();
+  try {
+    await runOne(next);
+  } finally {
+    activeRunState = { status: "idle", currentRunId: null, currentJobName: null };
+    await writeHeartbeat();
+  }
   return true;
 }
 
@@ -556,15 +664,20 @@ async function main() {
   let stopping = false;
   const stop = () => {
     stopping = true;
+    activeRunState = { ...activeRunState, status: "stopping" };
+    void writeHeartbeat();
     console.log(`[${ts()}] draining…`);
   };
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
 
   await reconcileOnBoot();
+  await writeHeartbeat();
+  const hbTimer = setInterval(() => void writeHeartbeat(), HEARTBEAT_MS);
 
   while (!stopping) {
     try {
+      await pruneOldTelemetry();
       // Check the schedule first so a due job is queued before claiming.
       await scheduleDue();
       const did = await claim();
@@ -575,6 +688,7 @@ async function main() {
     }
   }
 
+  clearInterval(hbTimer);
   await prisma.$disconnect();
   process.exit(0);
 }

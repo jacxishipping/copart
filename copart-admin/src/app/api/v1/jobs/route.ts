@@ -6,6 +6,8 @@ import {
   hasActiveRun,
   isJobName,
   parseRefreshLotNumbers,
+  parseStatesFilter,
+  parseYardsFilter,
   recentRuns,
 } from "@/lib/jobs";
 import { ApiV1Error, corsPreflight, withApiV1 } from "@/lib/api-v1";
@@ -76,6 +78,16 @@ export function POST(req: Request) {
       if (body?.maxYards !== undefined) {
         const n = Number(body.maxYards);
         if (Number.isFinite(n) && n > 0) cfg.maxYards = Math.min(Math.trunc(n), 1_000);
+      }
+      if (Array.isArray(body?.yards) && body.yards.length) {
+        const y = parseYardsFilter(body.yards);
+        if (!y.ok) throw new ApiV1Error(400, "INVALID_YARDS", y.error);
+        cfg.yards = y.yards;
+      }
+      if (Array.isArray(body?.states) && body.states.length) {
+        const st = parseStatesFilter(body.states);
+        if (!st.ok) throw new ApiV1Error(400, "INVALID_STATES", st.error);
+        cfg.states = st.states;
       }
     }
 

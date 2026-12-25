@@ -64,6 +64,15 @@ export default function SettingsClient({
     browserVersion?: string;
     error?: string;
   } | null>(null);
+  const [checkingProxy, setCheckingProxy] = useState(false);
+  const [proxyCheck, setProxyCheck] = useState<{
+    ok: boolean;
+    configured: boolean;
+    proxy?: string;
+    latencyMs?: number;
+    exitIp?: string | null;
+    error?: string;
+  } | null>(null);
   const { toast, show } = useToast();
 
   const load = useCallback(async () => {
@@ -80,6 +89,11 @@ export default function SettingsClient({
       for (const f of NUM_FIELDS) next[f.key] = s[f.key] === undefined ? "" : String(s[f.key]);
       next.browserlessUrl = s.browserlessUrl ? String(s.browserlessUrl) : "";
       next.proxyUrl = s.proxyUrl ? String(s.proxyUrl) : "";
+      next.proxyPool = Array.isArray(s.proxyPool)
+        ? s.proxyPool.join("\n")
+        : s.proxyPool
+          ? String(s.proxyPool)
+          : "";
       setVals(next);
       setImageDownload(Boolean(s.imageDownload));
 
@@ -122,11 +136,22 @@ export default function SettingsClient({
   }, [load]);
 
   async function saveSettings() {
+    const dMin = vals.requestDelayMin?.trim();
+    const dMax = vals.requestDelayMax?.trim();
+    if (dMin && dMax && Number(dMax) < Number(dMin)) {
+      show("err", `Request delay max (${dMax}s) must be >= min (${dMin}s).`);
+      return;
+    }
+
     setSavingSettings(true);
     try {
       const payload: Record<string, unknown> = { imageDownload };
+      const clearableStrings = new Set(["browserlessUrl", "proxyUrl", "proxyPool"]);
       for (const [k, v] of Object.entries(vals)) {
-        if (v.trim() === "") continue;
+        if (v.trim() === "") {
+          if (clearableStrings.has(k)) payload[k] = "";
+          continue;
+        }
         payload[k] = NUM_FIELDS.some((f) => f.key === k) ? Number(v) : v.trim();
       }
       const r = await fetch("/api/settings", {
@@ -166,6 +191,39 @@ export default function SettingsClient({
       show("err", msg);
     } finally {
       setCheckingBrowserless(false);
+    }
+  }
+
+  async function testProxy() {
+    setCheckingProxy(true);
+    setProxyCheck(null);
+    try {
+      const firstPool = (vals.proxyPool ?? "")
+        .split(/[\r\n,]+/)
+        .map((s) => s.trim())
+        .find(Boolean);
+      const targetUrl = (vals.proxyUrl ?? "").trim() || firstPool || "";
+      const r = await fetch("/api/settings/proxy-check", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ url: targetUrl }),
+      });
+      const j = await r.json();
+      setProxyCheck(j);
+      if (j.ok) {
+        show(
+          "ok",
+          `Proxy connected${j.exitIp ? ` (exit IP ${j.exitIp})` : ""}, ${j.latencyMs} ms`
+        );
+      } else {
+        show("err", j.error ?? "Proxy connection failed");
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Request failed";
+      setProxyCheck({ ok: false, configured: true, error: msg });
+      show("err", msg);
+    } finally {
+      setCheckingProxy(false);
     }
   }
 
@@ -246,17 +304,74 @@ export default function SettingsClient({
 
                 <label className="field">
                   <span className="field-label">Proxy URL</span>
-                  <input
-                    className="input"
-                    placeholder="http://user:pass@host:port"
-                    value={vals.proxyUrl ?? ""}
+                  <div className="row" style={{ gap: 8 }}>
+                    <input
+                      className="input"
+                      style={{ flex: 1 }}
+                      placeholder="http://user:pass@host:port"
+                      value={vals.proxyUrl ?? ""}
+                      disabled={!isAdmin}
+                      onChange={(e) => {
+                        setProxyCheck(null);
+                        setVals((c) => ({ ...c, proxyUrl: e.target.value }));
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      onClick={() => void testProxy()}
+                      disabled={checkingProxy}
+                    >
+                      {checkingProxy ? "Checking…" : "Test proxy"}
+                    </button>
+                  </div>
+                  <span className="field-hint">
+                    Leave blank to use the direct connection (or Proxy Pool below).
+                  </span>
+                  {proxyCheck && (
+                    <div
+                      className="row"
+                      style={{ gap: 8, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}
+                    >
+                      <span
+                        className={`badge ${
+                          proxyCheck.ok
+                            ? "ok"
+                            : proxyCheck.configured
+                              ? "err"
+                              : "warn"
+                        }`}
+                      >
+                        {proxyCheck.ok
+                          ? "Connected"
+                          : proxyCheck.configured
+                            ? "Failed"
+                            : "Not configured"}
+                      </span>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        {proxyCheck.ok
+                          ? `${proxyCheck.exitIp ? `Exit IP ${proxyCheck.exitIp} · ` : ""}${proxyCheck.latencyMs ?? 0} ms (${proxyCheck.proxy})`
+                          : proxyCheck.error}
+                      </span>
+                    </div>
+                  )}
+                </label>
+
+                <label className="field" style={{ gridColumn: "1 / -1" }}>
+                  <span className="field-label">Proxy pool (one URL per line)</span>
+                  <textarea
+                    className="input mono"
+                    rows={3}
+                    placeholder={"http://user:pass@res1.example.com:8000\nhttp://user:pass@res2.example.com:8000"}
+                    value={vals.proxyPool ?? ""}
                     disabled={!isAdmin}
                     onChange={(e) =>
-                      setVals((c) => ({ ...c, proxyUrl: e.target.value }))
+                      setVals((c) => ({ ...c, proxyPool: e.target.value }))
                     }
+                    style={{ width: "100%", fontSize: 12.5, padding: 8 }}
                   />
                   <span className="field-hint">
-                    Leave blank to use the direct connection.
+                    Optional rotating proxy list for large crawls. The worker rotates automatically across entries.
                   </span>
                 </label>
 

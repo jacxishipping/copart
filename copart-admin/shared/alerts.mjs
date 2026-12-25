@@ -9,6 +9,7 @@
  * not `src/`.
  */
 import { buildLotWhere } from "./filters.mjs";
+import { deliverWithRetry } from "./notify.mjs";
 
 /** YYYY-MM-DD in UTC: the dedupe window is a day, matching how often bids move. */
 function utcDay(d = new Date()) {
@@ -60,12 +61,40 @@ async function flush(db, send, userId, alerts, out) {
       if (Array.isArray(h.events) && h.events.length > 0 && !h.events.includes(a.kind)) {
         continue;
       }
-      const r = await send(
-        { kind: h.kind, url: h.url, chatId: h.chatId, secret: h.secret ?? null },
-        a.title,
-        a.body ?? "",
-        { event: a.kind, data: { alertId: a.id, subject: a.subject } }
-      );
+      const deliveryOpts = {
+        event: a.kind,
+        data: { alertId: a.id, subject: a.subject },
+        onAttempt: async (info) => {
+          if (!db.webhookDelivery) return;
+          await db.webhookDelivery
+            .create({
+              data: {
+                webhookId: h.id,
+                event: a.kind,
+                status: info.ok ? "success" : "failed",
+                statusCode: info.status ?? null,
+                attempt: info.attempt,
+                durationMs: info.durationMs,
+                error: info.error ? String(info.error).slice(0, 300) : null,
+              },
+            })
+            .catch(() => {});
+        },
+      };
+      const r =
+        typeof send === "function" && send.name !== "deliver"
+          ? await send(
+              { kind: h.kind, url: h.url, chatId: h.chatId, secret: h.secret ?? null },
+              a.title,
+              a.body ?? "",
+              deliveryOpts
+            )
+          : await deliverWithRetry(
+              { kind: h.kind, url: h.url, chatId: h.chatId, secret: h.secret ?? null },
+              a.title,
+              a.body ?? "",
+              deliveryOpts
+            );
       if (r.ok) {
         ok = true;
         break; // one successful channel is enough per alert
@@ -114,30 +143,120 @@ export async function evaluateAlerts(db, send, opts = {}) {
   const via = opts.via ?? "run";
   const userFilter = opts.onlyUserId ? { userId: opts.onlyUserId } : {};
 
-  // --- 1. watched lots at or under target -----------------------------------
+  // --- 1. watched lots: target price, bid change, buy-now drop, auction soon, sold ---
   const watches = await db.watch.findMany({
-    where: { ...userFilter, targetPrice: { not: null } },
-    include: { lot: true },
+    where: { ...userFilter },
+    include: {
+      lot: {
+        include: {
+          prices: {
+            orderBy: { observedAt: "desc" },
+            take: 2,
+            select: { currentBid: true, buyNow: true, observedAt: true },
+          },
+        },
+      },
+    },
     take: 2000,
   });
 
+  const nowMs = Date.now();
   const created = [];
   for (const w of watches) {
-    const bid = Number(w.lot?.currentBid);
-    const target = Number(w.targetPrice);
-    if (!Number.isFinite(bid) || !Number.isFinite(target) || bid <= 0) continue;
-    if (bid > target) continue;
-    const alert = await createOnce(db, {
-      userId: w.userId,
-      kind: "watch_target",
-      subject: w.lotNumber,
-      title: `Lot ${w.lotNumber} is at ${money(bid)} (target ${money(target)})`,
-      body: [w.lot?.year, w.lot?.make, w.lot?.model].filter(Boolean).join(" "),
-      dedupeKey: `watch:${w.userId}:${w.lotNumber}:${day}:${via}`,
-    });
-    if (alert) {
-      created.push(alert);
-      out.created++;
+    const lot = w.lot;
+    if (!lot) continue;
+    const label = [lot.year, lot.make, lot.model].filter(Boolean).join(" ") || lot.lotNumber;
+    const bid = Number(lot.currentBid);
+    const target = w.targetPrice !== null ? Number(w.targetPrice) : NaN;
+
+    // 1a. Target price met
+    if (Number.isFinite(bid) && Number.isFinite(target) && bid > 0 && bid <= target) {
+      const alert = await createOnce(db, {
+        userId: w.userId,
+        kind: "watch_target",
+        subject: w.lotNumber,
+        title: `Lot ${w.lotNumber} is at ${money(bid)} (target ${money(target)})`,
+        body: label,
+        dedupeKey: `watch:${w.userId}:${w.lotNumber}:${day}:${via}`,
+      });
+      if (alert) {
+        created.push(alert);
+        out.created++;
+      }
+    }
+
+    // 1b. Bid changed since previous observation
+    const pts = lot.prices ?? [];
+    if (pts.length >= 2 && pts[0].currentBid !== pts[1].currentBid) {
+      const alert = await createOnce(db, {
+        userId: w.userId,
+        kind: "bid_changed",
+        subject: w.lotNumber,
+        title: `Bid moved on lot ${w.lotNumber}: ${money(pts[1].currentBid)} → ${money(pts[0].currentBid)}`,
+        body: label,
+        dedupeKey: `bid_changed:${w.userId}:${w.lotNumber}:${pts[0].currentBid}:${day}:${via}`,
+      });
+      if (alert) {
+        created.push(alert);
+        out.created++;
+      }
+    }
+
+    // 1c. Buy-Now price dropped
+    if (
+      pts.length >= 2 &&
+      pts[0].buyNow &&
+      pts[1].buyNow &&
+      pts[0].buyNow < pts[1].buyNow
+    ) {
+      const alert = await createOnce(db, {
+        userId: w.userId,
+        kind: "buy_now_dropped",
+        subject: w.lotNumber,
+        title: `Buy Now dropped on lot ${w.lotNumber}: ${money(pts[1].buyNow)} → ${money(pts[0].buyNow)}`,
+        body: label,
+        dedupeKey: `buy_now_dropped:${w.userId}:${w.lotNumber}:${pts[0].buyNow}:${day}:${via}`,
+      });
+      if (alert) {
+        created.push(alert);
+        out.created++;
+      }
+    }
+
+    // 1d. Auction starting within next 60 minutes
+    if (lot.auctionDate) {
+      const auctionMs = Date.parse(lot.auctionDate);
+      if (Number.isFinite(auctionMs) && auctionMs > nowMs && auctionMs - nowMs <= 60 * 60_000) {
+        const mins = Math.max(1, Math.round((auctionMs - nowMs) / 60_000));
+        const alert = await createOnce(db, {
+          userId: w.userId,
+          kind: "auction_starting_soon",
+          subject: w.lotNumber,
+          title: `Auction starting in ~${mins}m for lot ${w.lotNumber}`,
+          body: `${label} · current bid ${money(bid)}`,
+          dedupeKey: `auction_soon:${w.userId}:${w.lotNumber}:${day}:${via}`,
+        });
+        if (alert) {
+          created.push(alert);
+          out.created++;
+        }
+      }
+    }
+
+    // 1e. Lot marked sold
+    if (lot.soldPrice && lot.soldPrice > 0) {
+      const alert = await createOnce(db, {
+        userId: w.userId,
+        kind: "lot_sold",
+        subject: w.lotNumber,
+        title: `Lot ${w.lotNumber} sold for ${money(lot.soldPrice)}`,
+        body: label,
+        dedupeKey: `lot_sold:${w.userId}:${w.lotNumber}:${lot.soldPrice}`,
+      });
+      if (alert) {
+        created.push(alert);
+        out.created++;
+      }
     }
   }
 

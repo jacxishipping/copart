@@ -27,7 +27,20 @@ def _build(settings: Settings) -> Orchestrator:
     return Orchestrator(settings)
 
 
-async def _run_full(s: Settings, once: bool):
+def _split_csv(val: str | None) -> list[str] | None:
+    if not val:
+        return None
+    parts = [p.strip() for p in val.split(",") if p.strip()]
+    return parts or None
+
+
+async def _run_full(
+    s: Settings,
+    once: bool,
+    max_yards: int | None = None,
+    yards: list[str] | None = None,
+    states: list[str] | None = None,
+):
     orch = _build(s)
     loop = asyncio.get_running_loop()
     stop_ev = asyncio.Event()
@@ -39,7 +52,7 @@ async def _run_full(s: Settings, once: bool):
 
     while True:
         try:
-            stats = await orch.full_run()
+            stats = await orch.full_run(max_yards=max_yards, yards=yards, states=states)
             print(json.dumps({"mode": "full", **stats}, indent=2))
         except Exception as e:
             logging.getLogger("cli").error("full run failed: %s", e)
@@ -54,12 +67,18 @@ async def _run_full(s: Settings, once: bool):
     await orch.stop()
 
 
-async def _run_incremental(s: Settings, interval_s: int, once: bool,
-                           max_yards: int | None = None):
+async def _run_incremental(
+    s: Settings,
+    interval_s: int,
+    once: bool,
+    max_yards: int | None = None,
+    yards: list[str] | None = None,
+    states: list[str] | None = None,
+):
     orch = _build(s)
     while True:
         try:
-            stats = await orch.incremental(max_yards=max_yards)
+            stats = await orch.incremental(max_yards=max_yards, yards=yards, states=states)
             # lot_count is the catalog size the run saw; the worker reads it
             # to report progress in the admin panel.
             print(json.dumps(
@@ -160,11 +179,16 @@ def main():
 
     p_full = sub.add_parser("full", help="discover everything + scrape all lots")
     p_full.add_argument("--once", action="store_true")
+    p_full.add_argument("--max-yards", type=int, default=None)
+    p_full.add_argument("--yards", default=None, help="comma-separated yard numbers")
+    p_full.add_argument("--states", default=None, help="comma-separated 2-letter states")
 
     p_inc = sub.add_parser("incremental", help="cheap bid-update poll on known sales")
     p_inc.add_argument("--interval", type=int, default=600)
     p_inc.add_argument("--once", action="store_true")
     p_inc.add_argument("--max-yards", type=int, default=None)
+    p_inc.add_argument("--yards", default=None, help="comma-separated yard numbers")
+    p_inc.add_argument("--states", default=None, help="comma-separated 2-letter states")
 
     p_enr = sub.add_parser("enrich", help="phase-2 detail enrichment over stored lots")
     p_enr.add_argument("--max-lots", type=int, default=None)
@@ -190,9 +214,26 @@ def main():
     _setup_logging(s.log_level)
 
     if args.cmd == "full":
-        asyncio.run(_run_full(s, args.once))
+        asyncio.run(
+            _run_full(
+                s,
+                args.once,
+                max_yards=args.max_yards,
+                yards=_split_csv(args.yards),
+                states=_split_csv(args.states),
+            )
+        )
     elif args.cmd == "incremental":
-        asyncio.run(_run_incremental(s, args.interval, args.once, args.max_yards))
+        asyncio.run(
+            _run_incremental(
+                s,
+                args.interval,
+                args.once,
+                max_yards=args.max_yards,
+                yards=_split_csv(args.yards),
+                states=_split_csv(args.states),
+            )
+        )
     elif args.cmd == "enrich":
         asyncio.run(_run_enrich(s, args.max_lots or s.enrich_max_lots, args.loop))
     elif args.cmd == "lot":

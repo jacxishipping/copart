@@ -5,6 +5,64 @@
 import { isValidLotNumber } from "./filters.mjs";
 
 export const MAX_REFRESH_LOTS = 50;
+export const MAX_TARGET_YARDS = 100;
+export const MAX_TARGET_STATES = 60;
+
+/**
+ * Validate and deduplicate numeric yard numbers for targeted crawls.
+ * @param {unknown} input
+ * @returns {{ ok: true, yards: string[] } | { ok: false, error: string }}
+ */
+export function parseYardsFilter(input) {
+  if (!Array.isArray(input) || input.length === 0) {
+    return { ok: false, error: "yards must be a non-empty array of numeric yard numbers." };
+  }
+  if (input.length > MAX_TARGET_YARDS) {
+    return { ok: false, error: `Maximum ${MAX_TARGET_YARDS} yards per job.` };
+  }
+  /** @type {string[]} */
+  const out = [];
+  const seen = new Set();
+  for (const item of input) {
+    const s = String(item ?? "").trim();
+    if (!/^\d{1,6}$/.test(s)) {
+      return { ok: false, error: `Invalid yard number: ${s.slice(0, 20)}` };
+    }
+    if (!seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  return { ok: true, yards: out };
+}
+
+/**
+ * Validate and deduplicate 2-letter state/province codes for targeted crawls.
+ * @param {unknown} input
+ * @returns {{ ok: true, states: string[] } | { ok: false, error: string }}
+ */
+export function parseStatesFilter(input) {
+  if (!Array.isArray(input) || input.length === 0) {
+    return { ok: false, error: "states must be a non-empty array of 2-letter state codes." };
+  }
+  if (input.length > MAX_TARGET_STATES) {
+    return { ok: false, error: `Maximum ${MAX_TARGET_STATES} states per job.` };
+  }
+  /** @type {string[]} */
+  const out = [];
+  const seen = new Set();
+  for (const item of input) {
+    const s = String(item ?? "").trim().toUpperCase();
+    if (!/^[A-Z]{2}$/.test(s)) {
+      return { ok: false, error: `Invalid 2-letter state code: ${s.slice(0, 20)}` };
+    }
+    if (!seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  return { ok: true, states: out };
+}
 
 export const JOB_TIMEOUT_MIN = {
   catalog: 240,
@@ -51,16 +109,35 @@ export function parseRefreshLotNumbers(input) {
 export function buildJobArgv(jobName, cfg = {}) {
   switch (jobName) {
     case "catalog": {
-      const a = ["-m", "copart", "full"];
+      const a = ["-m", "copart", "full", "--once"];
       const my = Number(cfg?.maxYards);
       if (Number.isFinite(my) && my > 0) a.push("--max-yards", String(Math.min(1000, Math.trunc(my))));
-      else a.push("--once");
+      if (Array.isArray(cfg?.yards) && cfg.yards.length) {
+        const y = parseYardsFilter(cfg.yards);
+        if (!y.ok) return null;
+        a.push("--yards", y.yards.join(","));
+      }
+      if (Array.isArray(cfg?.states) && cfg.states.length) {
+        const st = parseStatesFilter(cfg.states);
+        if (!st.ok) return null;
+        a.push("--states", st.states.join(","));
+      }
       return a;
     }
     case "incremental": {
       const a = ["-m", "copart", "incremental", "--once"];
       const my = Number(cfg?.maxYards);
       if (Number.isFinite(my) && my > 0) a.push("--max-yards", String(Math.min(1000, Math.trunc(my))));
+      if (Array.isArray(cfg?.yards) && cfg.yards.length) {
+        const y = parseYardsFilter(cfg.yards);
+        if (!y.ok) return null;
+        a.push("--yards", y.yards.join(","));
+      }
+      if (Array.isArray(cfg?.states) && cfg.states.length) {
+        const st = parseStatesFilter(cfg.states);
+        if (!st.ok) return null;
+        a.push("--states", st.states.join(","));
+      }
       return a;
     }
     case "enrich": {

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireRole, audit, HttpError } from "@/lib/auth";
 import { JOB_DEFS, isJobName } from "@/lib/jobs";
+import { validateDelayBounds } from "@/lib/proxy-utils";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,6 +11,7 @@ export const dynamic = "force-dynamic";
 const ALLOWED = new Set([
   "browserlessUrl",
   "proxyUrl",
+  "proxyPool",
   "requestDelayMin",
   "requestDelayMax",
   "maxLotWorkers",
@@ -25,6 +27,7 @@ function coerce(key: string, v: unknown): unknown {
     return n;
   }
   if (key === "imageDownload") return Boolean(v);
+  if (v === null || v === undefined) return "";
   if (typeof v !== "string") throw new HttpError(400, `${key} must be a string`);
   return v.trim();
 }
@@ -52,6 +55,24 @@ export async function PUT(req: Request) {
     const entries = Object.entries(body ?? {});
     if (entries.length === 0) {
       return NextResponse.json({ error: "No settings supplied" }, { status: 400 });
+    }
+
+    // Validate requestDelayMin <= requestDelayMax using incoming + stored values.
+    const existingDelays = await prisma.setting.findMany({
+      where: { key: { in: ["requestDelayMin", "requestDelayMax"] } },
+    });
+    const delayMap = new Map(existingDelays.map((r) => [r.key, r.value]));
+    const effMin =
+      body?.requestDelayMin !== undefined
+        ? coerce("requestDelayMin", body.requestDelayMin)
+        : delayMap.get("requestDelayMin");
+    const effMax =
+      body?.requestDelayMax !== undefined
+        ? coerce("requestDelayMax", body.requestDelayMax)
+        : delayMap.get("requestDelayMax");
+    const delayCheck = validateDelayBounds(effMin, effMax);
+    if (!delayCheck.ok) {
+      return NextResponse.json({ error: delayCheck.error }, { status: 400 });
     }
 
     const updated: string[] = [];
