@@ -16,13 +16,14 @@ import {
   IconUsers,
   IconKey,
   IconBook,
+  IconCode,
 } from "@/components/icons";
 import { useRouter } from "next/navigation";
 
 export type NavItem = {
   href: string;
   label: string;
-  icon: "gauge" | "grid" | "play" | "users" | "list" | "star" | "bell" | "sliders" | "key" | "book";
+  icon: "gauge" | "grid" | "play" | "users" | "list" | "star" | "bell" | "sliders" | "key" | "book" | "code";
 };
 
 const ICONS = {
@@ -36,6 +37,7 @@ const ICONS = {
   sliders: IconSliders,
   key: IconKey,
   book: IconBook,
+  code: IconCode,
 };
 
 export function Sidebar({

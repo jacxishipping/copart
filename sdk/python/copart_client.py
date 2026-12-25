@@ -108,3 +108,9 @@ class CopartApiClient:
 
     def get_job(self, run_id: str) -> dict[str, Any]:
         return self._request("GET", f"/api/v1/jobs/{quote(run_id)}")
+
+    def graphql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {"query": query}
+        if variables is not None:
+            payload["variables"] = variables
+        return self._request("POST", "/api/graphql", body=payload)

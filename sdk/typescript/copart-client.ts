@@ -165,4 +165,19 @@ export class CopartApiClient {
   getJob(runId: string) {
     return this.request<Record<string, unknown>>("GET", `/api/v1/jobs/${encodeURIComponent(runId)}`);
   }
+
+  async graphql<T = Record<string, unknown>>(
+    query: string,
+    variables?: Record<string, unknown>
+  ): Promise<{ data?: T; errors?: Array<{ message: string; extensions?: Record<string, unknown> }> }> {
+    const res = await fetch(`${this.baseUrl}/api/graphql`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ query, variables }),
+    });
+    return res.json();
+  }
 }

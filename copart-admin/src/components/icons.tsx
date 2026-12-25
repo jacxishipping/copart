@@ -135,6 +135,13 @@ export const IconBook = (p: P) => (
   </Svg>
 );
 
+export const IconCode = (p: P) => (
+  <Svg {...p}>
+    <polyline points="16 18 22 12 16 6" />
+    <polyline points="8 6 2 12 8 18" />
+  </Svg>
+);
+
 export const IconExternal = (p: P) => (
   <Svg {...p}>
     <path d="M14 4h6v6" />

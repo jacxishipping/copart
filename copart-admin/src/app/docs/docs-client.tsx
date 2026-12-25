@@ -252,6 +252,14 @@ export function DocsClient({
             >
               Postman
             </a>
+            <a
+              href="/api/graphql"
+              target="_blank"
+              rel="noreferrer"
+              className="btn ghost sm"
+            >
+              GraphQL
+            </a>
           </div>
         </div>
 
