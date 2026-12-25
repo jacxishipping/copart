@@ -7,7 +7,8 @@ export const dynamic = "force-dynamic";
 const NAV: (NavItem & { admin?: boolean; operator?: boolean })[] = [
   { href: "/dashboard", label: "Overview", icon: "gauge" },
   { href: "/lots", label: "Catalog", icon: "grid" },
-  { href: "/watchlist", label: "Watchlist", icon: "star" },
+  { href: "/deals", label: "Deals Finder", icon: "star" },
+  { href: "/watchlist", label: "Watchlist", icon: "bell" },
   { href: "/alerts", label: "Alerts", icon: "bell" },
   { href: "/jobs", label: "Jobs", icon: "play" },
   { href: "/api-keys", label: "API Keys", icon: "key" },

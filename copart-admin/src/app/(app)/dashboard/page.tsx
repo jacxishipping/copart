@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/shell";
 import { ago as agoStr, fmtCompact, fmtInt, moneyCompact, pct, tone } from "@/lib/format";
 import { EmptyState } from "@/components/ui";
 import Link from "next/link";
+import { LiveTelemetry } from "./live-telemetry";
 
 export const dynamic = "force-dynamic";
 
@@ -42,6 +43,7 @@ export default async function DashboardPage() {
       </PageHeader>
 
       <div className="content">
+        <LiveTelemetry />
         <div className="kpis">
           <div className="kpi">
             <div className="l">Lots</div>

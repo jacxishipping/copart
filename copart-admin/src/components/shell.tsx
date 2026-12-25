@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { ThemeToggle } from "@/components/ui";
 import {
   IconChevronDown,
@@ -10,6 +10,7 @@ import {
   IconList,
   IconLogout,
   IconPlay,
+  IconSearch,
   IconSliders,
   IconStar,
   IconBell,
@@ -17,8 +18,9 @@ import {
   IconKey,
   IconBook,
   IconCode,
+  IconX,
 } from "@/components/icons";
-import { useRouter } from "next/navigation";
+import { CommandPalette } from "@/components/command-palette";
 
 export type NavItem = {
   href: string;
@@ -53,8 +55,27 @@ export function Sidebar({
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
 
   const initials = email.slice(0, 2).toUpperCase();
+
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [path]);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mobileOpen]);
+
+  function openSearch() {
+    setMobileOpen(false);
+    window.dispatchEvent(new CustomEvent("copart:open-cmdk"));
+  }
 
   async function signOut() {
     setBusy(true);
@@ -70,16 +91,74 @@ export function Sidebar({
   }
 
   return (
-    <aside className="rail">
-      <div className="brand">
-        <div className="brand-mark" aria-hidden="true">
-          CA
+    <>
+      <div className="mobile-bar">
+        <button
+          type="button"
+          className="btn ghost sm"
+          aria-label="Open menu"
+          aria-expanded={mobileOpen}
+          onClick={() => setMobileOpen(true)}
+        >
+          ☰
+        </button>
+        <div className="brand" style={{ padding: 0 }}>
+          <div className="brand-mark" aria-hidden="true">CA</div>
+          <strong style={{ fontSize: 13.5 }}>Copart Admin</strong>
         </div>
-        <div className="brand-text">
-          <strong>Copart Admin</strong>
-          <span>Operations</span>
-        </div>
+        <div className="spacer" />
+        <button
+          type="button"
+          className="btn ghost sm"
+          onClick={openSearch}
+          aria-label="Quick search"
+        >
+          <IconSearch size={14} />
+          <span className="mono" style={{ fontSize: 11 }}>⌘K</span>
+        </button>
       </div>
+
+      {mobileOpen && (
+        <div
+          className="rail-backdrop"
+          onClick={() => setMobileOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      <aside className={`rail${mobileOpen ? " open" : ""}`}>
+        <div className="brand" style={{ justifyContent: "space-between" }}>
+          <div className="row" style={{ gap: 9 }}>
+            <div className="brand-mark" aria-hidden="true">
+              CA
+            </div>
+            <div className="brand-text">
+              <strong>Copart Admin</strong>
+              <span>Operations</span>
+            </div>
+          </div>
+          {mobileOpen && (
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => setMobileOpen(false)}
+              aria-label="Close menu"
+            >
+              <IconX size={15} />
+            </button>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className="cmdk-trigger"
+          onClick={openSearch}
+          title="Instant search (Ctrl+K / ⌘K)"
+        >
+          <IconSearch size={14} />
+          <span>Quick search…</span>
+          <kbd>⌘K</kbd>
+        </button>
 
       <div className="nav-group-label">Workspace</div>
       <nav aria-label="Main" style={{ display: "contents" }}>
@@ -153,6 +232,8 @@ export function Sidebar({
         )}
       </div>
     </aside>
+    <CommandPalette />
+    </>
   );
 }
 

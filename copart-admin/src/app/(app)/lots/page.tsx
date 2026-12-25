@@ -15,6 +15,36 @@ import {
 import { Alert, Drawer, EmptyState, SkeletonRows } from "@/components/ui";
 import { ago, fmtInt, money, orDash, stamp } from "@/lib/format";
 import { FACET_FIELDS } from "@/lib/lot-fields";
+import {
+  AiAnalysisPanel,
+  FeeCalculatorPanel,
+  LotQuickActions,
+  MarketCompsPanel,
+  VinDecodePanel,
+  type InspectorTab,
+} from "@/components/lot-inspector-tabs";
+
+function auctionCountdown(raw: string | null): { label: string; tone: "ok" | "warn" | "err" | "neutral" } | null {
+  if (!raw) return null;
+  const ts = Date.parse(raw);
+  if (!Number.isFinite(ts)) return null;
+  const diffMin = Math.round((ts - Date.now()) / 60_000);
+  if (diffMin < -180) return null;
+  if (diffMin <= 0) return { label: "Live / Closing", tone: "err" };
+  if (diffMin <= 90) return { label: `In ${diffMin}m`, tone: "warn" };
+  const hrs = Math.round(diffMin / 60);
+  if (hrs <= 24) return { label: `In ${hrs}h`, tone: "ok" };
+  const days = Math.round(hrs / 24);
+  if (days <= 7) return { label: `In ${days}d`, tone: "neutral" };
+  return null;
+}
+
+function firstImageUrl(images: unknown): string | null {
+  if (!Array.isArray(images)) return null;
+  const first = images.find((x) => typeof x === "string" || x?.url || x?.src);
+  if (!first) return null;
+  return typeof first === "string" ? first : first?.url ?? first?.src ?? null;
+}
 
 type Row = {
   lotNumber: string;
@@ -126,6 +156,23 @@ export default function CatalogPage() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [selLot, setSelLot] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"table" | "grid">("table");
+  const [compareMap, setCompareMap] = useState<Record<string, Row>>({});
+  const [compareOpen, setCompareOpen] = useState(false);
+
+  const compareList = useMemo(() => Object.values(compareMap), [compareMap]);
+
+  function toggleCompare(r: Row) {
+    setCompareMap((prev) => {
+      const next = { ...prev };
+      if (next[r.lotNumber]) {
+        delete next[r.lotNumber];
+      } else if (Object.keys(next).length < 3) {
+        next[r.lotNumber] = r;
+      }
+      return next;
+    });
+  }
 
   const [sel, setSel] = useState<Sel>({});
   const [miles, setMiles] = useState({ min: "", max: "" });
@@ -966,6 +1013,24 @@ export default function CatalogPage() {
                 )}
               </span>
               <div className="spacer" />
+              <div className="row" style={{ gap: 6, marginRight: 8 }}>
+                <button
+                  type="button"
+                  className={`btn sm ${viewMode === "table" ? "primary" : "ghost"}`}
+                  onClick={() => setViewMode("table")}
+                  aria-pressed={viewMode === "table"}
+                >
+                  Table
+                </button>
+                <button
+                  type="button"
+                  className={`btn sm ${viewMode === "grid" ? "primary" : "ghost"}`}
+                  onClick={() => setViewMode("grid")}
+                  aria-pressed={viewMode === "grid"}
+                >
+                  Photo Grid
+                </button>
+              </div>
               <div className="pager" style={{ margin: 0 }}>
                 <button
                   className="btn sm"
@@ -1006,6 +1071,93 @@ export default function CatalogPage() {
               </div>
             )}
 
+            {viewMode === "grid" ? (
+              rows.length === 0 && !loading && !err ? (
+                <div className="card">
+                  <EmptyState
+                    title="No lots match these filters"
+                    hint={
+                      activeCount > 0
+                        ? "Remove a filter or widen the range to see more."
+                        : "The catalog is empty. Run a crawl from the Jobs page."
+                    }
+                    action={
+                      activeCount > 0 ? (
+                        <button className="btn sm" onClick={clearAll}>
+                          Clear all filters
+                        </button>
+                      ) : undefined
+                    }
+                  />
+                </div>
+              ) : (
+                <div className="lot-grid">
+                  {rows.map((r) => {
+                    const imgUrl = firstImageUrl(r.images);
+                    const cd = auctionCountdown(r.auctionDate);
+                    const title = [r.year, r.make, r.model, r.trim].filter(Boolean).join(" ") || `Lot #${r.lotNumber}`;
+                    const compared = Boolean(compareMap[r.lotNumber]);
+                    return (
+                      <article key={r.lotNumber} className="lot-card">
+                        <div className="lot-card-media" onClick={() => openLot(r.lotNumber)}>
+                          {imgUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img src={imgUrl} alt={title} loading="lazy" />
+                          ) : (
+                            <div style={{ display: "grid", placeItems: "center", height: "100%" }} className="faint">
+                              No photo
+                            </div>
+                          )}
+                          <div className="lot-card-badges">
+                            {cd && <span className={`badge ${cd.tone}`}>{cd.label}</span>}
+                            {Number(r.buyNow) > 0 && <span className="badge ok">Buy Now {money(r.buyNow)}</span>}
+                            {r.lotNumber.startsWith("iaai-") && <span className="badge warn">IAAI</span>}
+                          </div>
+                        </div>
+                        <div className="lot-card-body">
+                          <div className="lot-card-title" onClick={() => openLot(r.lotNumber)}>
+                            {title}
+                          </div>
+                          <div className="muted" style={{ fontSize: 12 }}>
+                            <span className="mono">#{r.lotNumber}</span> · {orDash(r.damage)} · {orDash(r.yardState)}
+                            {r.odometerMiles !== null ? ` · ${fmtInt(r.odometerMiles)} mi` : ""}
+                          </div>
+                          <div className="lot-card-prices">
+                            <div>
+                              <div className="faint" style={{ fontSize: 10.5 }}>Current bid</div>
+                              <div className="num" style={{ fontWeight: 650 }}>{money(r.currentBid)}</div>
+                            </div>
+                            <div>
+                              <div className="faint" style={{ fontSize: 10.5 }}>Retail ACV</div>
+                              <div className="num muted" style={{ fontWeight: 600 }}>{money(r.retailValue)}</div>
+                            </div>
+                          </div>
+                          <div className="lot-card-foot">
+                            <button
+                              type="button"
+                              className="btn primary sm"
+                              style={{ flex: 1 }}
+                              onClick={() => openLot(r.lotNumber)}
+                            >
+                              Inspect &amp; AI
+                            </button>
+                            <button
+                              type="button"
+                              className={`btn sm ${compared ? "" : "ghost"}`}
+                              onClick={() => toggleCompare(r)}
+                              disabled={!compared && compareList.length >= 3}
+                              title="Compare up to 3 lots side-by-side"
+                            >
+                              {compared ? "✓ Compare" : "+ Compare"}
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )
+            ) : (
             <div className="tablecard">
               <div className="tablescroll">
                 <table>
@@ -1140,6 +1292,7 @@ export default function CatalogPage() {
                 )}
               </div>
             </div>
+            )}
 
             <div className="pager">
               <span className="range-text">
@@ -1179,6 +1332,81 @@ export default function CatalogPage() {
         </div>
       </div>
 
+      {compareList.length > 0 && (
+        <div className="compare-tray" role="region" aria-label="Lot comparison">
+          <span style={{ fontSize: 12.5 }}>
+            <strong>{compareList.length}</strong>/3 lots selected
+          </span>
+          <button
+            type="button"
+            className="btn primary sm"
+            disabled={compareList.length < 2}
+            onClick={() => setCompareOpen(true)}
+          >
+            Compare side-by-side
+          </button>
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => setCompareMap({})}
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
+      {compareOpen && compareList.length >= 2 && (
+        <Drawer
+          title={`Comparing ${compareList.length} lots`}
+          sub="Side-by-side bid, retail, mileage, damage, and state"
+          onClose={() => setCompareOpen(false)}
+        >
+          <div className="compare-grid" style={{ marginTop: 14 }}>
+            {compareList.map((r) => {
+              const imgUrl = firstImageUrl(r.images);
+              return (
+                <div key={r.lotNumber} className="card" style={{ padding: 12 }}>
+                  {imgUrl && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={imgUrl}
+                      alt={r.lotNumber}
+                      style={{ width: "100%", aspectRatio: "16/10", objectFit: "cover", borderRadius: 6, marginBottom: 8 }}
+                    />
+                  )}
+                  <strong style={{ display: "block", marginBottom: 4 }}>
+                    {[r.year, r.make, r.model].filter(Boolean).join(" ")}
+                  </strong>
+                  <div className="mono muted" style={{ fontSize: 11.5, marginBottom: 8 }}>
+                    #{r.lotNumber}
+                  </div>
+                  <dl className="kv">
+                    <dt>Bid</dt><dd className="num">{money(r.currentBid)}</dd>
+                    <dt>Retail</dt><dd className="num">{money(r.retailValue)}</dd>
+                    <dt>Buy Now</dt><dd className="num">{money(r.buyNow)}</dd>
+                    <dt>Miles</dt><dd className="num">{r.odometerMiles !== null ? fmtInt(r.odometerMiles) : orDash(r.odometer)}</dd>
+                    <dt>Damage</dt><dd>{orDash(r.damage)}</dd>
+                    <dt>State</dt><dd>{orDash(r.yardState)}</dd>
+                    <dt>Auction</dt><dd>{orDash(r.auctionDate)}</dd>
+                  </dl>
+                  <button
+                    type="button"
+                    className="btn primary sm"
+                    style={{ width: "100%", marginTop: 10 }}
+                    onClick={() => {
+                      setCompareOpen(false);
+                      openLot(r.lotNumber);
+                    }}
+                  >
+                    Open full inspector
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </Drawer>
+      )}
+
       {selLot && (
         <LotDrawer
           lotNumber={selLot}
@@ -1215,6 +1443,13 @@ function LotDrawer({
   const [err, setErr] = useState<string | null>(null);
   const [watchBusy, setWatchBusy] = useState(false);
   const [lightbox, setLightbox] = useState<number | null>(null);
+  const [tab, setTab] = useState<InspectorTab>("overview");
+  const [archivedOverride, setArchivedOverride] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    setTab("overview");
+    setArchivedOverride(null);
+  }, [lotNumber]);
 
   async function toggleWatch() {
     setWatchBusy(true);
@@ -1261,7 +1496,14 @@ function LotDrawer({
     };
   }, [lotNumber]);
 
+  const archivedImgs = useMemo<string[]>(() => {
+    if (archivedOverride) return archivedOverride;
+    const raw = data?.lot?.extra?.archived_images;
+    return Array.isArray(raw) ? raw.filter((u: unknown): u is string => typeof u === "string") : [];
+  }, [data, archivedOverride]);
+
   const imgs = useMemo<string[]>(() => {
+    if (archivedImgs.length > 0) return archivedImgs.slice(0, 60);
     const raw = data?.lot?.images;
     if (!Array.isArray(raw)) return [];
     return raw
@@ -1272,7 +1514,7 @@ function LotDrawer({
       // Real listings top out around 36 photos; the old 24 cap silently hid
       // some, which the lightbox counter made visible ("3 / 24" vs Images 36).
       .slice(0, 60);
-  }, [data]);
+  }, [data, archivedImgs]);
 
   const L = data?.lot;
   const title = L
@@ -1313,7 +1555,7 @@ function LotDrawer({
 
       {L && (
         <>
-          <div className="drawer-actions">
+          <div className="drawer-actions" style={{ flexWrap: "wrap" }}>
             <button
               type="button"
               className={watched ? "btn sm" : "btn ghost sm"}
@@ -1323,6 +1565,11 @@ function LotDrawer({
               <IconStar size={14} />
               {watched ? "Watching" : "Watch lot"}
             </button>
+            <LotQuickActions
+              lotNumber={lotNumber}
+              archivedCount={archivedImgs.length}
+              onArchived={(urls) => setArchivedOverride(urls)}
+            />
             {L.lotUrl && (
               <a
                 className="btn ghost sm"
@@ -1347,6 +1594,42 @@ function LotDrawer({
             </button>
           </div>
 
+          <div className="drawer-tabs" role="tablist" aria-label="Lot inspector views">
+            {(
+              [
+                ["overview", "Overview"],
+                ["ai", "AI Vision"],
+                ["fees", "Fee Calc"],
+                ["comps", "Comps"],
+                ["vin", "VIN & Recalls"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                role="tab"
+                aria-selected={tab === k}
+                className={`drawer-tab${tab === k ? " active" : ""}`}
+                onClick={() => setTab(k)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {tab === "ai" && (
+            <AiAnalysisPanel lotNumber={lotNumber} defaultBid={L.currentBid ?? 0} />
+          )}
+          {tab === "fees" && (
+            <FeeCalculatorPanel lotNumber={lotNumber} initialBid={L.currentBid ?? 0} />
+          )}
+          {tab === "comps" && (
+            <MarketCompsPanel make={L.make} model={L.model} year={L.year} />
+          )}
+          {tab === "vin" && <VinDecodePanel vin={L.vin} />}
+
+          {tab === "overview" && (
+            <>
           {/* Price summary reads first: it is the decision variable. */}
           <div
             className="kpis"
@@ -1433,6 +1716,9 @@ function LotDrawer({
             {/* Use the list length so the heading and the viewer counter agree;
                 imageCount is the scraper's own tally and can disagree. */}
             Images ({imgs.length || (L.imageCount ?? 0)})
+            {archivedImgs.length > 0 && (
+              <span className="badge ok" style={{ marginLeft: 8 }}>R2 CDN</span>
+            )}
           </div>
           {imgs.length === 0 ? (
             <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>
@@ -1514,6 +1800,8 @@ function LotDrawer({
                 Open on Copart <IconExternal size={13} />
               </a>
             </p>
+          )}
+            </>
           )}
         </>
       )}
