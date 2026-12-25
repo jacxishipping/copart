@@ -139,6 +139,9 @@ Chromium if absent).
 
 # keep enriching until every stored lot is done
 .venv/bin/python -m copart enrich --loop
+
+# on-demand live fetch + full enrichment for one or more specific lot numbers
+.venv/bin/python -m copart lot 77057916 67277156
 ```
 
 ### Export

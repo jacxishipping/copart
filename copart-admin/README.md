@@ -94,6 +94,23 @@ bounded numbers (`maxYards`, `maxLots`) are passed through as flags.
 | `catalog` | `python -m copart full --once` | Walk every yard |
 | `incremental` | `python -m copart incremental --once` | Refresh changed lots |
 | `enrich` | `python -m copart enrich --loop` | Images + damage panels |
+| `refresh` | `python -m copart lot <lotNumber...>` | On-demand live single/batch lot refresh |
+
+## Public REST API (`/api/v1`)
+
+All external endpoints live under `/api/v1` with uniform JSON envelopes (`{ data, meta?, requestId }` / `{ error: { code, message }, requestId }`), CORS headers (`API_CORS_ORIGIN`, default `*`), per-key rate limiting (`X-RateLimit-*` headers), and request logging.
+
+- **Interactive docs & playground:** `/docs`
+- **OpenAPI 3.1.0 spec:** `GET /api/v1/openapi.json`
+- **API Keys console:** `/api-keys` (mint scoped keys with `read`, `write`, `jobs`, `admin`, set rate limits & expiry, revoke keys, view 24h usage and recent requests)
+- **Authentication:** `Authorization: Bearer cpk_live_...` or `X-API-Key: cpk_live_...` (or active browser session on `/docs`).
+
+Key endpoint groups:
+- **Lots:** `GET /api/v1/lots`, `POST /api/v1/lots/batch`, `GET /api/v1/lots/export` (`csv`/`json`/`ndjson`), `GET /api/v1/lots/:lotNumber`, `GET /api/v1/lots/:lotNumber/{bids,prices,similar}`, `POST /api/v1/lots/:lotNumber/refresh`
+- **VIN:** `GET /api/v1/vin/:vin` (full 17-char or 6+ char prefix / masked VIN)
+- **Sales & Yards:** `GET /api/v1/sales`, `GET /api/v1/sales/:id`, `GET /api/v1/sales/:id/lots`, `GET /api/v1/yards`, `GET /api/v1/yards/:yardNumber/lots`
+- **Taxonomy & Stats:** `GET /api/v1/makes`, `GET /api/v1/makes/:make/models`, `GET /api/v1/facets`, `GET /api/v1/stats`, `GET /api/v1/health`
+- **Automation & Jobs:** `/api/v1/watches`, `/api/v1/searches`, `/api/v1/alerts`, `/api/v1/webhooks` (with optional HMAC-SHA256 signing via `X-Copart-Signature` + `X-Copart-Timestamp`), `/api/v1/jobs`
 
 One active run per job name is enforced in `enqueue()`. The worker recovers
 runs abandoned by a dead worker after 12 hours, enforces a per-job timeout,

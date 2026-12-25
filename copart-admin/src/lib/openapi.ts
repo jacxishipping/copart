@@ -1,0 +1,650 @@
+import { FACET_FIELDS, SORTABLE } from "../../shared/filters.mjs";
+import { WEBHOOK_EVENTS } from "../../shared/notify.mjs";
+
+export type OpenApiParam = {
+  name: string;
+  in: "path" | "query";
+  required?: boolean;
+  description: string;
+  schema: { type: string; enum?: string[]; default?: unknown };
+  example?: string;
+};
+
+export type OpenApiOperation = {
+  tags: string[];
+  summary: string;
+  description?: string;
+  security?: Array<Record<string, string[]>>;
+  "x-scope"?: string | null;
+  parameters?: OpenApiParam[];
+  requestBody?: {
+    required?: boolean;
+    content: {
+      "application/json": {
+        schema: Record<string, unknown>;
+        example?: unknown;
+      };
+    };
+  };
+  responses: Record<string, { description: string }>;
+};
+
+const LOT_FILTER_PARAMS: OpenApiParam[] = [
+  { name: "q", in: "query", description: "Free-text search across lot number, VIN, make, model, trim, description", schema: { type: "string" }, example: "camry" },
+  ...Object.keys(FACET_FIELDS).map((k) => ({
+    name: k,
+    in: "query" as const,
+    description: `Filter by ${k} (repeatable, case-insensitive)`,
+    schema: { type: "string" },
+  })),
+  { name: "vin", in: "query", description: "VIN prefix filter (case-insensitive)", schema: { type: "string" } },
+  { name: "yearMin", in: "query", description: "Minimum model year", schema: { type: "integer" } },
+  { name: "yearMax", in: "query", description: "Maximum model year", schema: { type: "integer" } },
+  { name: "milesMin", in: "query", description: "Minimum odometer mileage", schema: { type: "integer" } },
+  { name: "milesMax", in: "query", description: "Maximum odometer mileage", schema: { type: "integer" } },
+  { name: "bidMin", in: "query", description: "Minimum current bid (USD)", schema: { type: "number" } },
+  { name: "bidMax", in: "query", description: "Maximum current bid (USD)", schema: { type: "number" } },
+  { name: "buyNowMin", in: "query", description: "Minimum Buy It Now price (USD)", schema: { type: "number" } },
+  { name: "buyNowMax", in: "query", description: "Maximum Buy It Now price (USD)", schema: { type: "number" } },
+  { name: "retailMin", in: "query", description: "Minimum estimated retail value (USD)", schema: { type: "number" } },
+  { name: "retailMax", in: "query", description: "Maximum estimated retail value (USD)", schema: { type: "number" } },
+  { name: "dateFrom", in: "query", description: "Auction date start (YYYY-MM-DD)", schema: { type: "string" } },
+  { name: "dateTo", in: "query", description: "Auction date end (YYYY-MM-DD)", schema: { type: "string" } },
+  { name: "enriched", in: "query", description: "Set to 1 to return only detail-enriched lots", schema: { type: "string", enum: ["1"] } },
+  { name: "hasBuyNow", in: "query", description: "Set to 1 to return only lots with Buy It Now > 0", schema: { type: "string", enum: ["1"] } },
+  { name: "hasImages", in: "query", description: "Set to 1 to return only lots with images", schema: { type: "string", enum: ["1"] } },
+  { name: "fields", in: "query", description: "summary (default) or full (includes media, announcements, damageReport)", schema: { type: "string", enum: ["summary", "full"], default: "summary" } },
+  { name: "sort", in: "query", description: "Sort column or 'soon' for upcoming auctions", schema: { type: "string", enum: ["soon", ...SORTABLE], default: "scrapedAt" } },
+  { name: "dir", in: "query", description: "Sort direction", schema: { type: "string", enum: ["asc", "desc"], default: "desc" } },
+  { name: "page", in: "query", description: "Page number (1-based)", schema: { type: "integer", default: 1 } },
+  { name: "perPage", in: "query", description: "Items per page (1-200)", schema: { type: "integer", default: 50 } },
+];
+
+const AUTH_REQUIRED: Array<Record<string, string[]>> = [
+  { BearerAuth: [] },
+  { ApiKeyAuth: [] },
+];
+
+export function buildOpenApiSpec(serverUrl = "") {
+  const paths: Record<string, Record<string, OpenApiOperation>> = {
+    "/api/v1/health": {
+      get: {
+        tags: ["System"],
+        summary: "API health & catalog freshness",
+        description: "Public health check reporting database connectivity, total lots/sales, and last scrape timestamp.",
+        "x-scope": null,
+        responses: { "200": { description: "Healthy" }, "503": { description: "Database unavailable" } },
+      },
+    },
+
+    "/api/v1/lots": {
+      get: {
+        tags: ["Lots"],
+        summary: "Search and filter Copart lots",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: LOT_FILTER_PARAMS,
+        responses: { "200": { description: "Paginated lots list" }, "401": { description: "Unauthorized" } },
+      },
+    },
+    "/api/v1/lots/batch": {
+      post: {
+        tags: ["Lots"],
+        summary: "Batch lookup up to 100 lots by lotNumber",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["lotNumbers"],
+                properties: {
+                  lotNumbers: { type: "array", items: { type: "string" }, maxItems: 100 },
+                  fields: { type: "string", enum: ["summary", "full"] },
+                },
+              },
+              example: { lotNumbers: ["77057916", "67277156"], fields: "summary" },
+            },
+          },
+        },
+        responses: { "200": { description: "Matched lots and list of missing lotNumbers" }, "400": { description: "Invalid lotNumbers" } },
+      },
+    },
+    "/api/v1/lots/export": {
+      get: {
+        tags: ["Lots"],
+        summary: "Export filtered lots (CSV, JSON, or NDJSON)",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "format", in: "query", description: "Output format", schema: { type: "string", enum: ["csv", "json", "ndjson"], default: "csv" } },
+          { name: "limit", in: "query", description: "Row limit (max 50,000 for CSV; 10,000 for JSON/NDJSON)", schema: { type: "integer" } },
+          ...LOT_FILTER_PARAMS.filter((p) => !["page", "perPage", "fields"].includes(p.name)),
+        ],
+        responses: { "200": { description: "Exported catalog rows" }, "400": { description: "Invalid format" } },
+      },
+    },
+    "/api/v1/lots/{lotNumber}": {
+      get: {
+        tags: ["Lots"],
+        summary: "Get full detail for a single lot",
+        description: "Returns full vehicle specs, structured media (gallery, thumbs, hi-res, engine video), vehicle announcements, condition-report damage panels, sale info, recent bids, and price summary.",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "lotNumber", in: "path", required: true, description: "Copart lot number", schema: { type: "string" }, example: "77057916" },
+        ],
+        responses: { "200": { description: "Full lot record" }, "404": { description: "Lot not found" } },
+      },
+    },
+    "/api/v1/lots/{lotNumber}/bids": {
+      get: {
+        tags: ["Lots"],
+        summary: "Get paginated bid history for a lot",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "lotNumber", in: "path", required: true, description: "Copart lot number", schema: { type: "string" }, example: "77057916" },
+          { name: "page", in: "query", description: "Page number", schema: { type: "integer", default: 1 } },
+          { name: "perPage", in: "query", description: "Items per page (1-200)", schema: { type: "integer", default: 50 } },
+        ],
+        responses: { "200": { description: "Paginated bid history" }, "404": { description: "Lot not found" } },
+      },
+    },
+    "/api/v1/lots/{lotNumber}/prices": {
+      get: {
+        tags: ["Lots"],
+        summary: "Get observed price timeline and summary for a lot",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "lotNumber", in: "path", required: true, description: "Copart lot number", schema: { type: "string" }, example: "77057916" },
+          { name: "limit", in: "query", description: "Max points (1-1000)", schema: { type: "integer", default: 500 } },
+        ],
+        responses: { "200": { description: "Price points and min/max/change summary" }, "404": { description: "Lot not found" } },
+      },
+    },
+    "/api/v1/lots/{lotNumber}/similar": {
+      get: {
+        tags: ["Lots"],
+        summary: "Find comparable lots (same make, model, ±2 model years)",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "lotNumber", in: "path", required: true, description: "Reference lot number", schema: { type: "string" }, example: "77057916" },
+          { name: "limit", in: "query", description: "Max comparable lots (1-50)", schema: { type: "integer", default: 10 } },
+        ],
+        responses: { "200": { description: "Comparable lots list" }, "404": { description: "Lot not found" } },
+      },
+    },
+    "/api/v1/lots/{lotNumber}/refresh": {
+      post: {
+        tags: ["Lots"],
+        summary: "Queue an on-demand live refresh/enrichment for a lot",
+        description: "Queues a prioritized 'refresh' job on the scraper worker to live-fetch full Solr details, gallery images, announcements, and damage panels from Copart and sync to Postgres.",
+        security: AUTH_REQUIRED,
+        "x-scope": "jobs",
+        parameters: [
+          { name: "lotNumber", in: "path", required: true, description: "Numeric Copart lot number (5-12 digits)", schema: { type: "string" }, example: "77057916" },
+        ],
+        responses: { "202": { description: "Refresh job queued with pollUrl" }, "400": { description: "Invalid lot number" } },
+      },
+    },
+
+    "/api/v1/vin/{vin}": {
+      get: {
+        tags: ["VIN"],
+        summary: "Lookup lots by full or masked VIN",
+        description: "Supports exact 17-character VINs as well as 6+ character VIN prefixes (trailing '*' mask allowed).",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "vin", in: "path", required: true, description: "Full or prefix VIN (6-17 chars)", schema: { type: "string" }, example: "4T1BF1FK" },
+          { name: "fields", in: "query", description: "summary or full", schema: { type: "string", enum: ["summary", "full"], default: "summary" } },
+        ],
+        responses: { "200": { description: "Matching lots" }, "400": { description: "Invalid VIN" } },
+      },
+    },
+
+    "/api/v1/sales": {
+      get: {
+        tags: ["Sales"],
+        summary: "List auction calendar sales",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "q", in: "query", description: "Search sale ID, yard name, or state", schema: { type: "string" } },
+          { name: "state", in: "query", description: "Region/state filter", schema: { type: "string" } },
+          { name: "yard", in: "query", description: "Yard number filter", schema: { type: "string" } },
+          { name: "status", in: "query", description: "Sale status (e.g. LIVE, Future)", schema: { type: "string" } },
+          { name: "dateFrom", in: "query", description: "Start date (YYYY-MM-DD)", schema: { type: "string" } },
+          { name: "dateTo", in: "query", description: "End date (YYYY-MM-DD)", schema: { type: "string" } },
+          { name: "sort", in: "query", description: "Sort column", schema: { type: "string", enum: ["saleDate", "inventoryCount", "yardName", "state", "scrapedAt"], default: "saleDate" } },
+          { name: "dir", in: "query", description: "Sort direction", schema: { type: "string", enum: ["asc", "desc"], default: "asc" } },
+          { name: "page", in: "query", description: "Page number", schema: { type: "integer", default: 1 } },
+          { name: "perPage", in: "query", description: "Items per page (1-200)", schema: { type: "integer", default: 50 } },
+        ],
+        responses: { "200": { description: "Paginated sales list" } },
+      },
+    },
+    "/api/v1/sales/{id}": {
+      get: {
+        tags: ["Sales"],
+        summary: "Get a single auction sale by ID",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "id", in: "path", required: true, description: "Sale ID", schema: { type: "string" } },
+        ],
+        responses: { "200": { description: "Sale detail with live lot count" }, "404": { description: "Sale not found" } },
+      },
+    },
+    "/api/v1/sales/{id}/lots": {
+      get: {
+        tags: ["Sales"],
+        summary: "List lots belonging to a specific sale",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "id", in: "path", required: true, description: "Sale ID", schema: { type: "string" } },
+          ...LOT_FILTER_PARAMS.filter((p) => p.name !== "saleId"),
+        ],
+        responses: { "200": { description: "Paginated lots in the sale" }, "404": { description: "Sale not found" } },
+      },
+    },
+
+    "/api/v1/yards": {
+      get: {
+        tags: ["Yards"],
+        summary: "List Copart yards with inventory counts and average bids",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "state", in: "query", description: "2-letter yard state code (e.g. CA, TX)", schema: { type: "string" } },
+          { name: "q", in: "query", description: "Search yard number, name, or state", schema: { type: "string" } },
+        ],
+        responses: { "200": { description: "Aggregated yards list" } },
+      },
+    },
+    "/api/v1/yards/{yardNumber}/lots": {
+      get: {
+        tags: ["Yards"],
+        summary: "List lots at a specific yard",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "yardNumber", in: "path", required: true, description: "Copart yard number", schema: { type: "string" }, example: "855" },
+          ...LOT_FILTER_PARAMS.filter((p) => p.name !== "yard"),
+        ],
+        responses: { "200": { description: "Paginated lots at the yard" } },
+      },
+    },
+
+    "/api/v1/makes": {
+      get: {
+        tags: ["Taxonomy"],
+        summary: "List vehicle makes with lot counts and average current bid",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "q", in: "query", description: "Substring filter on make", schema: { type: "string" } },
+        ],
+        responses: { "200": { description: "Makes taxonomy list" } },
+      },
+    },
+    "/api/v1/makes/{make}/models": {
+      get: {
+        tags: ["Taxonomy"],
+        summary: "List models for a specific make with counts and year bounds",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "make", in: "path", required: true, description: "Vehicle make", schema: { type: "string" }, example: "TOYOTA" },
+          { name: "q", in: "query", description: "Substring filter on model", schema: { type: "string" } },
+        ],
+        responses: { "200": { description: "Models taxonomy list" } },
+      },
+    },
+    "/api/v1/facets": {
+      get: {
+        tags: ["Taxonomy"],
+        summary: "Get catalog facet counts and mileage histogram bands",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        responses: { "200": { description: "Cached facet counts and mileage bands" } },
+      },
+    },
+    "/api/v1/stats": {
+      get: {
+        tags: ["Taxonomy"],
+        summary: "Get overall catalog statistics and coverage metrics",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        responses: { "200": { description: "Catalog summary metrics, top makes, and top states" } },
+      },
+    },
+
+    "/api/v1/watches": {
+      get: {
+        tags: ["Watches"],
+        summary: "List caller's watched lots",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        responses: { "200": { description: "Watched lots with belowTarget flags" } },
+      },
+      post: {
+        tags: ["Watches"],
+        summary: "Add or update a watched lot with optional target price",
+        security: AUTH_REQUIRED,
+        "x-scope": "write",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["lotNumber"],
+                properties: {
+                  lotNumber: { type: "string" },
+                  targetPrice: { type: "number", nullable: true },
+                  note: { type: "string", nullable: true },
+                },
+              },
+              example: { lotNumber: "77057916", targetPrice: 6500, note: "Clean rear" },
+            },
+          },
+        },
+        responses: { "201": { description: "Watch created" }, "200": { description: "Watch updated" }, "404": { description: "Lot not found" } },
+      },
+    },
+    "/api/v1/watches/{lotNumber}": {
+      delete: {
+        tags: ["Watches"],
+        summary: "Remove a lot from the watchlist",
+        security: AUTH_REQUIRED,
+        "x-scope": "write",
+        parameters: [
+          { name: "lotNumber", in: "path", required: true, description: "Lot number", schema: { type: "string" } },
+        ],
+        responses: { "200": { description: "Watch removed" }, "404": { description: "Watch not found" } },
+      },
+    },
+
+    "/api/v1/searches": {
+      get: {
+        tags: ["Saved Searches"],
+        summary: "List caller's saved searches",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        responses: { "200": { description: "Saved searches list" } },
+      },
+      post: {
+        tags: ["Saved Searches"],
+        summary: "Create a saved search",
+        security: AUTH_REQUIRED,
+        "x-scope": "write",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["name"],
+                properties: {
+                  name: { type: "string" },
+                  filters: { type: "object" },
+                  alertsOn: { type: "boolean" },
+                },
+              },
+              example: { name: "CA Hybrid Toyotas", filters: { make: "TOYOTA", state: "CA", fuel: "HYBRID ENGINE" }, alertsOn: true },
+            },
+          },
+        },
+        responses: { "201": { description: "Saved search created" } },
+      },
+    },
+    "/api/v1/searches/{id}": {
+      get: {
+        tags: ["Saved Searches"],
+        summary: "Get a saved search by ID",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [{ name: "id", in: "path", required: true, description: "Saved search ID", schema: { type: "string" } }],
+        responses: { "200": { description: "Saved search" }, "404": { description: "Not found" } },
+      },
+      patch: {
+        tags: ["Saved Searches"],
+        summary: "Update a saved search name, filters, or alertsOn",
+        security: AUTH_REQUIRED,
+        "x-scope": "write",
+        parameters: [{ name: "id", in: "path", required: true, description: "Saved search ID", schema: { type: "string" } }],
+        requestBody: {
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: { name: { type: "string" }, filters: { type: "object" }, alertsOn: { type: "boolean" } },
+              },
+              example: { alertsOn: true },
+            },
+          },
+        },
+        responses: { "200": { description: "Updated saved search" }, "404": { description: "Not found" } },
+      },
+      delete: {
+        tags: ["Saved Searches"],
+        summary: "Delete a saved search",
+        security: AUTH_REQUIRED,
+        "x-scope": "write",
+        parameters: [{ name: "id", in: "path", required: true, description: "Saved search ID", schema: { type: "string" } }],
+        responses: { "200": { description: "Deleted" }, "404": { description: "Not found" } },
+      },
+    },
+
+    "/api/v1/alerts": {
+      get: {
+        tags: ["Alerts"],
+        summary: "List caller's alerts",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "limit", in: "query", description: "Max alerts (1-100)", schema: { type: "integer", default: 30 } },
+          { name: "unsentOnly", in: "query", description: "Set to 1 to return only unsent alerts", schema: { type: "string", enum: ["1"] } },
+        ],
+        responses: { "200": { description: "Alerts list" } },
+      },
+    },
+    "/api/v1/alerts/evaluate": {
+      post: {
+        tags: ["Alerts"],
+        summary: "Evaluate watches and saved searches for caller immediately",
+        security: AUTH_REQUIRED,
+        "x-scope": "write",
+        responses: { "200": { description: "Evaluation summary (created, sent, failed, skipped)" } },
+      },
+    },
+
+    "/api/v1/webhooks": {
+      get: {
+        tags: ["Webhooks"],
+        summary: "List configured outbound webhooks (masked URLs, never exposes secrets)",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        responses: { "200": { description: "Webhook list" } },
+      },
+      post: {
+        tags: ["Webhooks"],
+        summary: "Register an outbound webhook (Discord, Slack, Telegram, or HMAC-signed generic)",
+        security: AUTH_REQUIRED,
+        "x-scope": "write",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["kind", "url"],
+                properties: {
+                  kind: { type: "string", enum: ["discord", "slack", "telegram", "generic"] },
+                  url: { type: "string" },
+                  chatId: { type: "string", nullable: true },
+                  secret: { type: "string", minLength: 16 },
+                  generateSecret: { type: "boolean" },
+                  events: { type: "array", items: { type: "string", enum: [...WEBHOOK_EVENTS] } },
+                },
+              },
+              example: {
+                kind: "generic",
+                url: "https://hooks.example.com/copart",
+                generateSecret: true,
+                events: ["watch_target", "search_match"],
+              },
+            },
+          },
+        },
+        responses: { "201": { description: "Webhook registered (secret shown once if set/generated)" }, "400": { description: "Validation error or blocked URL" } },
+      },
+    },
+    "/api/v1/webhooks/{id}": {
+      patch: {
+        tags: ["Webhooks"],
+        summary: "Enable/disable or update events on a webhook",
+        security: AUTH_REQUIRED,
+        "x-scope": "write",
+        parameters: [{ name: "id", in: "path", required: true, description: "Webhook ID", schema: { type: "string" } }],
+        requestBody: {
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  enabled: { type: "boolean" },
+                  events: { type: "array", items: { type: "string", enum: [...WEBHOOK_EVENTS] } },
+                },
+              },
+              example: { enabled: true },
+            },
+          },
+        },
+        responses: { "200": { description: "Webhook updated" }, "404": { description: "Not found" } },
+      },
+      delete: {
+        tags: ["Webhooks"],
+        summary: "Delete a webhook",
+        security: AUTH_REQUIRED,
+        "x-scope": "write",
+        parameters: [{ name: "id", in: "path", required: true, description: "Webhook ID", schema: { type: "string" } }],
+        responses: { "200": { description: "Webhook deleted" }, "404": { description: "Not found" } },
+      },
+    },
+    "/api/v1/webhooks/{id}/test": {
+      post: {
+        tags: ["Webhooks"],
+        summary: "Send a signed test delivery to an existing webhook",
+        security: AUTH_REQUIRED,
+        "x-scope": "write",
+        parameters: [{ name: "id", in: "path", required: true, description: "Webhook ID", schema: { type: "string" } }],
+        responses: { "200": { description: "Delivery succeeded" }, "502": { description: "Upstream webhook rejected delivery" } },
+      },
+    },
+
+    "/api/v1/jobs": {
+      get: {
+        tags: ["Jobs"],
+        summary: "List scraper job definitions, schedules, and recent runs",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [{ name: "limit", in: "query", description: "Max runs (1-100)", schema: { type: "integer", default: 40 } }],
+        responses: { "200": { description: "Job definitions, schedules, and runs" } },
+      },
+      post: {
+        tags: ["Jobs"],
+        summary: "Enqueue a scraper job (catalog, incremental, enrich, or refresh)",
+        security: AUTH_REQUIRED,
+        "x-scope": "jobs",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["job"],
+                properties: {
+                  job: { type: "string", enum: ["catalog", "incremental", "enrich", "refresh"] },
+                  maxLots: { type: "integer" },
+                  maxYards: { type: "integer" },
+                  lotNumbers: { type: "array", items: { type: "string" }, maxItems: 50 },
+                },
+              },
+              example: { job: "refresh", lotNumbers: ["77057916"] },
+            },
+          },
+        },
+        responses: { "202": { description: "Job queued" }, "409": { description: "Job already active" } },
+      },
+    },
+    "/api/v1/jobs/{id}": {
+      get: {
+        tags: ["Jobs"],
+        summary: "Get job run status, progress counts, and log tail",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [{ name: "id", in: "path", required: true, description: "Job run ID", schema: { type: "string" } }],
+        responses: { "200": { description: "Job run record" }, "404": { description: "Not found" } },
+      },
+      delete: {
+        tags: ["Jobs"],
+        summary: "Cancel a queued or running job",
+        security: AUTH_REQUIRED,
+        "x-scope": "jobs",
+        parameters: [{ name: "id", in: "path", required: true, description: "Job run ID", schema: { type: "string" } }],
+        responses: { "200": { description: "Job cancelled" }, "409": { description: "Job not cancellable" } },
+      },
+    },
+  };
+
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "Copart Catalog & Auction REST API",
+      version: "1.0.0",
+      description:
+        "Full REST API for searching Copart vehicles, VIN lookups, auction sales, yards, makes/models, bid & price histories, watchlists, HMAC-signed webhooks, and on-demand live lot refreshes.",
+    },
+    servers: [{ url: serverUrl || "/" }],
+    components: {
+      securitySchemes: {
+        BearerAuth: {
+          type: "http",
+          scheme: "bearer",
+          description: "API key passed as 'Authorization: Bearer cpk_live_...'",
+        },
+        ApiKeyAuth: {
+          type: "apiKey",
+          in: "header",
+          name: "X-API-Key",
+          description: "API key passed via 'X-API-Key: cpk_live_...'",
+        },
+      },
+      schemas: {
+        ErrorEnvelope: {
+          type: "object",
+          properties: {
+            error: {
+              type: "object",
+              properties: {
+                code: { type: "string" },
+                message: { type: "string" },
+                details: {},
+              },
+            },
+            requestId: { type: "string" },
+          },
+        },
+      },
+    },
+    paths,
+  };
+}
