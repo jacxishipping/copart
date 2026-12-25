@@ -92,6 +92,9 @@ export async function POST(req: Request) {
         if (!st.ok) return NextResponse.json({ error: st.error }, { status: 400 });
         cfg.states = st.states;
       }
+      if (typeof body?.skipExisting === "boolean") {
+        cfg.skipExisting = body.skipExisting;
+      }
     }
 
     const shardsRaw = Number(body?.shards);
@@ -106,6 +109,7 @@ export async function POST(req: Request) {
         yards: cfg.yards as string[] | undefined,
         states: cfg.states as string[] | undefined,
         maxYards: cfg.maxYards as number | undefined,
+        skipExisting: cfg.skipExisting as boolean | undefined,
         trigger: "manual",
         startedBy: p.userId,
       });

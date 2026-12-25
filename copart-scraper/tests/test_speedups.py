@@ -148,6 +148,34 @@ class TestScraperSpeedups(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_lots_for_yard_skips_already_fetched_and_fast_skips_full_yard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Settings(db_path=Path(tmp) / "skip.db", page_size=100, yard_page_concurrency=3)
+            store = Store(s.db_path)
+            try:
+                # Case 1: 200 of 250 lots already known -> returns only the 50 brand-new lots
+                known_partial = {str(70000000 + i) for i in range(200)}
+                f1 = FakeFetcher()
+                scraper1 = CopartScraper(f1, store, s)
+                new_lots = asyncio.run(
+                    scraper1.lots_for_yard("855", known_lots=known_partial, known_in_yard=200)
+                )
+                self.assertEqual(len(new_lots), 50)
+                self.assertTrue(all(l.lot_number not in known_partial for l in new_lots))
+
+                # Case 2: All 250 lots already known -> fast-skips pages 1 and 2 (only 1 search call!)
+                known_all = {str(70000000 + i) for i in range(250)}
+                f2 = FakeFetcher()
+                scraper2 = CopartScraper(f2, store, s)
+                skipped_lots = asyncio.run(
+                    scraper2.lots_for_yard("855", known_lots=known_all, known_in_yard=250)
+                )
+                self.assertEqual(len(skipped_lots), 0)
+                search_calls = [c for c in f2.calls if "vehicle-finder-search-results" in c[1]]
+                self.assertEqual(len(search_calls), 1)
+            finally:
+                store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

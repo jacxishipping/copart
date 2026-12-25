@@ -40,6 +40,7 @@ async def _run_full(
     max_yards: int | None = None,
     yards: list[str] | None = None,
     states: list[str] | None = None,
+    skip_existing: bool | None = None,
 ):
     orch = _build(s)
     loop = asyncio.get_running_loop()
@@ -52,7 +53,12 @@ async def _run_full(
 
     while True:
         try:
-            stats = await orch.full_run(max_yards=max_yards, yards=yards, states=states)
+            stats = await orch.full_run(
+                max_yards=max_yards,
+                yards=yards,
+                states=states,
+                skip_existing=skip_existing,
+            )
             print(json.dumps({"mode": "full", **stats}, indent=2))
         except Exception as e:
             logging.getLogger("cli").error("full run failed: %s", e)
@@ -182,6 +188,19 @@ def main():
     p_full.add_argument("--max-yards", type=int, default=None)
     p_full.add_argument("--yards", default=None, help="comma-separated yard numbers")
     p_full.add_argument("--states", default=None, help="comma-separated 2-letter states")
+    p_full.add_argument(
+        "--skip-existing",
+        dest="skip_existing",
+        action="store_true",
+        default=None,
+        help="skip already-fetched lots during catalog crawl (enrichment unaffected)",
+    )
+    p_full.add_argument(
+        "--no-skip-existing",
+        dest="skip_existing",
+        action="store_false",
+        help="re-fetch all lots including already-stored ones",
+    )
 
     p_inc = sub.add_parser("incremental", help="cheap bid-update poll on known sales")
     p_inc.add_argument("--interval", type=int, default=600)
@@ -221,6 +240,7 @@ def main():
                 max_yards=args.max_yards,
                 yards=_split_csv(args.yards),
                 states=_split_csv(args.states),
+                skip_existing=args.skip_existing,
             )
         )
     elif args.cmd == "incremental":

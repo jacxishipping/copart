@@ -18,6 +18,7 @@ const ALLOWED = new Set([
   "enrichWorkers",
   "enrichMaxLots",
   "imageDownload",
+  "skipExistingLots",
 ]);
 
 function coerce(key: string, v: unknown): unknown {
@@ -26,7 +27,7 @@ function coerce(key: string, v: unknown): unknown {
     if (!Number.isFinite(n) || n < 0) throw new HttpError(400, `${key} must be a positive number`);
     return n;
   }
-  if (key === "imageDownload") return Boolean(v);
+  if (key === "imageDownload" || key === "skipExistingLots") return Boolean(v);
   if (v === null || v === undefined) return "";
   if (typeof v !== "string") throw new HttpError(400, `${key} must be a string`);
   return v.trim();

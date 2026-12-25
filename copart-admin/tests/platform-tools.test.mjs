@@ -24,7 +24,7 @@ import {
   pingRedis,
   publishEvent,
 } from "../shared/redis.mjs";
-import { splitIntoShards } from "../shared/jobs.mjs";
+import { buildJobArgv, splitIntoShards } from "../shared/jobs.mjs";
 
 test("R2 SigV4 produces deterministic AWS4-HMAC-SHA256 Authorization header", () => {
   const payloadHash = sha256Hex("copart-image-bytes");
@@ -145,4 +145,11 @@ test("splitIntoShards distributes yards evenly across parallel BullMQ shards", (
   assert.deepEqual(shards[1], ["2", "5"]);
   assert.deepEqual(shards[2], ["3", "6"]);
   assert.deepEqual(splitIntoShards([], 4), []);
+});
+
+test("buildJobArgv passes skip-existing flags only for catalog runs", () => {
+  assert.ok(buildJobArgv("catalog", { skipExisting: true })?.includes("--skip-existing"));
+  assert.ok(buildJobArgv("catalog", { skipExisting: false })?.includes("--no-skip-existing"));
+  assert.equal(buildJobArgv("incremental", { skipExisting: true })?.includes("--skip-existing"), false);
+  assert.equal(buildJobArgv("enrich", { maxLots: 500 })?.includes("--skip-existing"), false);
 });

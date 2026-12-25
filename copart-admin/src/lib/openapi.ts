@@ -730,6 +730,10 @@ export function buildOpenApiSpec(serverUrl = "") {
                     maximum: 16,
                     description: "Optional BullMQ parallel yard shards (2-16) for catalog/incremental crawls",
                   },
+                  skipExisting: {
+                    type: "boolean",
+                    description: "Skip already-fetched lots during catalog crawls (enrichment is always unaffected)",
+                  },
                 },
               },
               example: { job: "refresh", lotNumbers: ["77057916"] },

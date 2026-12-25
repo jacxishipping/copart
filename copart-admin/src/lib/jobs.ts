@@ -105,6 +105,7 @@ export async function enqueueSharded(
     yards?: string[];
     states?: string[];
     maxYards?: number;
+    skipExisting?: boolean;
     trigger?: string;
     startedBy?: string | null;
   }
@@ -160,6 +161,7 @@ export async function enqueueSharded(
         yards: chunks[i],
         shardIndex: i + 1,
         shardTotal: chunks.length,
+        ...(typeof opts.skipExisting === "boolean" ? { skipExisting: opts.skipExisting } : {}),
       },
     });
     runs.push(run);

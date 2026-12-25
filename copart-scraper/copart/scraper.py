@@ -143,7 +143,13 @@ class CopartScraper:
     # ==================================================================
     # LOT LISTING — per yard via the Solr search API
     # ==================================================================
-    async def lots_for_yard(self, yard_number: str, max_lots: Optional[int] = None) -> list[Lot]:
+    async def lots_for_yard(
+        self,
+        yard_number: str,
+        max_lots: Optional[int] = None,
+        known_lots: Optional[set[str]] = None,
+        known_in_yard: int = 0,
+    ) -> list[Lot]:
         page_size = max(50, min(100, int(getattr(self.s, "page_size", 100))))
         page_conc = max(1, min(6, int(getattr(self.s, "yard_page_concurrency", 3))))
         filters = {"YARD_NUMBER": [f"yard_number:{yard_number}"]}
@@ -157,16 +163,38 @@ class CopartScraper:
             return []
 
         lots: list[Lot] = []
+        skipped = 0
         for row in content0:
             lot = self._solr_to_lot(row)
-            if lot:
-                lots.append(lot)
+            if not lot:
+                continue
+            if known_lots is not None and lot.lot_number in known_lots:
+                skipped += 1
+                continue
+            lots.append(lot)
 
         target_total = min(total, max_lots) if max_lots else total
-        if len(lots) >= target_total or target_total <= page_size:
+        total_pages = (target_total + page_size - 1) // page_size
+
+        # Fast-skip remaining pages when this yard is already fully captured in DB
+        # and page 0 contained zero new lots.
+        if (
+            known_lots is not None
+            and total_pages > 1
+            and known_in_yard >= total > 0
+            and len(lots) == 0
+        ):
+            log.info(
+                "yard %s: all %d lots already fetched (known=%d) — skipping %d remaining pages",
+                yard_number, total, known_in_yard, total_pages - 1,
+            )
+            return []
+
+        if (len(lots) + skipped) >= target_total or target_total <= page_size:
+            if known_lots is not None and skipped:
+                log.info("yard %s: %d new lots (%d already fetched skipped)", yard_number, len(lots), skipped)
             return lots[:max_lots] if max_lots else lots
 
-        total_pages = (target_total + page_size - 1) // page_size
         remaining_pages = list(range(1, total_pages))
 
         if page_conc == 1 or len(remaining_pages) == 1:
@@ -178,13 +206,17 @@ class CopartScraper:
                     break
                 for row in content:
                     lot = self._solr_to_lot(row)
-                    if lot:
-                        lots.append(lot)
-                if max_lots and len(lots) >= max_lots:
+                    if not lot:
+                        continue
+                    if known_lots is not None and lot.lot_number in known_lots:
+                        skipped += 1
+                        continue
+                    lots.append(lot)
+                if max_lots and (len(lots) + skipped) >= max_lots:
                     break
         else:
             psem = asyncio.Semaphore(page_conc)
-            page_results: dict[int, list[Lot]] = {}
+            page_results: dict[int, tuple[list[Lot], int]] = {}
 
             async def fetch_page(p: int) -> None:
                 async with psem:
@@ -192,15 +224,25 @@ class CopartScraper:
                     res = await self._search(filters, page=p, size=page_size)
                     content = res.get("content") or []
                     parsed: list[Lot] = []
+                    page_skipped = 0
                     for row in content:
                         lot = self._solr_to_lot(row)
-                        if lot:
-                            parsed.append(lot)
-                    page_results[p] = parsed
+                        if not lot:
+                            continue
+                        if known_lots is not None and lot.lot_number in known_lots:
+                            page_skipped += 1
+                            continue
+                        parsed.append(lot)
+                    page_results[p] = (parsed, page_skipped)
 
             await asyncio.gather(*(fetch_page(p) for p in remaining_pages))
             for p in remaining_pages:
-                lots.extend(page_results.get(p, ()))
+                p_lots, p_skip = page_results.get(p, ([], 0))
+                lots.extend(p_lots)
+                skipped += p_skip
+
+        if known_lots is not None and skipped:
+            log.info("yard %s: %d new lots (%d already fetched skipped)", yard_number, len(lots), skipped)
 
         return lots[:max_lots] if max_lots else lots
 

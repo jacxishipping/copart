@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
+from pathlib import Path
 from typing import Optional
 
 from .browser import BrowserEngine2
@@ -52,12 +54,53 @@ class Orchestrator:
             log.error("access verification failed: %s", e)
             return False
 
+    def _load_known_lots(self) -> tuple[set[str], dict[str, int]]:
+        """Load already-fetched lot numbers + per-yard counts from local SQLite
+        and optional COPART_KNOWN_LOTS_FILE (exported from Postgres by the worker)."""
+        known: set[str] = set()
+        by_yard: dict[str, int] = {}
+
+        rows, _ = self.store._query("SELECT lot_number, yard FROM lots")
+        for ln, yn in rows:
+            if not ln:
+                continue
+            s_ln = str(ln).strip()
+            if s_ln and s_ln not in known:
+                known.add(s_ln)
+                s_yn = str(yn or "").strip()
+                if s_yn:
+                    by_yard[s_yn] = by_yard.get(s_yn, 0) + 1
+
+        ext_file = (os.environ.get("COPART_KNOWN_LOTS_FILE") or "").strip()
+        if ext_file:
+            p = Path(ext_file)
+            if p.exists():
+                try:
+                    with p.open("r", encoding="utf-8") as f:
+                        for raw in f:
+                            line = raw.strip()
+                            if not line:
+                                continue
+                            parts = line.split("\t", 1)
+                            s_ln = parts[0].strip()
+                            if s_ln and s_ln not in known:
+                                known.add(s_ln)
+                                if len(parts) > 1:
+                                    s_yn = parts[1].strip()
+                                    if s_yn:
+                                        by_yard[s_yn] = by_yard.get(s_yn, 0) + 1
+                except Exception as e:
+                    log.warning("could not read COPART_KNOWN_LOTS_FILE %s: %s", ext_file, e)
+
+        return known, by_yard
+
     # ------------------------------------------------------------------
     async def full_run(
         self,
         max_yards: int | None = None,
         yards: list[str] | None = None,
         states: list[str] | None = None,
+        skip_existing: bool | None = None,
     ) -> dict:
         t0 = time.time()
         await self.browser.start()
@@ -90,9 +133,23 @@ class Orchestrator:
         if max_yards:
             target_yards = target_yards[:max_yards]
 
+        use_skip = (
+            bool(getattr(self.s, "skip_existing_lots", True))
+            if skip_existing is None
+            else bool(skip_existing)
+        )
+        known_lots: Optional[set[str]] = None
+        known_by_yard: dict[str, int] = {}
+        if use_skip:
+            known_lots, known_by_yard = self._load_known_lots()
+            log.info(
+                "skip_existing_lots=True: loaded %d already-fetched lots across %d yards",
+                len(known_lots), len(known_by_yard),
+            )
+
         log.info("scraping %d yards from %d sales", len(target_yards), len(sales))
         sem = asyncio.Semaphore(self.s.max_lot_workers)
-        done = {"yards": 0}
+        done = {"yards": 0, "new_lots": 0}
 
         async def one_yard(yn: str):
             async with sem:
@@ -100,17 +157,26 @@ class Orchestrator:
                     return
                 try:
                     # PHASE 1: fast catalog capture (lot list API only)
-                    lots = await self.scraper.lots_for_yard(yn)
-                    self.store.upsert_lots_batch(lots)
+                    lots = await self.scraper.lots_for_yard(
+                        yn,
+                        known_lots=known_lots,
+                        known_in_yard=known_by_yard.get(yn, 0),
+                    )
+                    if lots:
+                        self.store.upsert_lots_batch(lots)
+                        if known_lots is not None:
+                            for lot in lots:
+                                known_lots.add(lot.lot_number)
                     done["yards"] += 1
-                    log.info("yard %s captured: %d lots (%d/%d yards)",
+                    done["new_lots"] += len(lots)
+                    log.info("yard %s captured: %d new lots (%d/%d yards)",
                              yn, len(lots), done["yards"], len(target_yards))
                 except Exception as e:
                     log.error("yard %s failed: %s", yn, e)
 
         await asyncio.gather(*(one_yard(y) for y in target_yards))
 
-        # PHASE 2: bounded enrichment pass over stored lots (resumable)
+        # PHASE 2: bounded enrichment pass over stored lots (resumable, always runs)
         if not self._stop.is_set() and self.s.enrich_details:
             await self._enrich_pass(max_lots=self.s.enrich_max_lots)
 
@@ -121,6 +187,8 @@ class Orchestrator:
             "sales": len(sales),
             "yards": len(target_yards),
             "yards_completed": done["yards"],
+            "new_lots": done["new_lots"],
+            "skip_existing": use_skip,
             "lots_total": self.store.lot_count(),
             "elapsed_s": round(time.time() - t0, 1),
         }

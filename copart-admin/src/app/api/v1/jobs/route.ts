@@ -90,6 +90,9 @@ export function POST(req: Request) {
         if (!st.ok) throw new ApiV1Error(400, "INVALID_STATES", st.error);
         cfg.states = st.states;
       }
+      if (typeof body?.skipExisting === "boolean") {
+        cfg.skipExisting = body.skipExisting;
+      }
     }
 
     const shardsRaw = Number(body?.shards);
@@ -104,6 +107,7 @@ export function POST(req: Request) {
         yards: cfg.yards as string[] | undefined,
         states: cfg.states as string[] | undefined,
         maxYards: cfg.maxYards as number | undefined,
+        skipExisting: cfg.skipExisting as boolean | undefined,
         trigger: "api",
         startedBy: p.userId,
       });

@@ -142,6 +142,8 @@ export function buildJobArgv(jobName, cfg = {}) {
         if (!st.ok) return null;
         a.push("--states", st.states.join(","));
       }
+      if (cfg?.skipExisting === true) a.push("--skip-existing");
+      else if (cfg?.skipExisting === false) a.push("--no-skip-existing");
       return a;
     }
     case "incremental": {

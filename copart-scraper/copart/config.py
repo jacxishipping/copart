@@ -43,6 +43,7 @@ class Settings:
     max_lot_workers: int = 8
     page_size: int = 100              # Copart Solr max page size (2x fewer calls)
     yard_page_concurrency: int = 3    # concurrent pages fetched within a single yard
+    skip_existing_lots: bool = True   # skip already-fetched lots during catalog crawls (enrichment unaffected)
     enrich_details: bool = True       # phase-2 lot-page enrichment
     enrich_max_lots: int = 2000       # bound per run (resumable)
     enrich_workers: int = 8           # concurrent lot-detail fetches

@@ -125,6 +125,7 @@ const SETTING_KEYS = [
   "enrichWorkers",
   "enrichMaxLots",
   "imageDownload",
+  "skipExistingLots",
 ];
 
 async function readSettings() {
@@ -196,6 +197,9 @@ function writeRunConfig(scraperDir, settings, runId = "default", shardIndex = 0)
   if (typeof settings.imageDownload === "boolean") {
     base.image_dl = settings.imageDownload;
   }
+  if (typeof settings.skipExistingLots === "boolean") {
+    base.skip_existing_lots = settings.skipExistingLots;
+  }
 
   const dir = path.join(scraperDir, "data", "run-configs");
   mkdirSync(dir, { recursive: true });
@@ -261,6 +265,37 @@ async function runOne(run) {
     ? path.join(os.tmpdir(), `copart-shard-${run.id}.db`)
     : null;
 
+  // For catalog crawls when skipExistingLots is active, export known lot numbers
+  // (and yards) from Postgres so ephemeral worker disks & shards never re-fetch
+  // already-stored lots. Enrichment and on-demand refresh jobs are unaffected.
+  let knownLotsFile = null;
+  const effectiveSkipExisting =
+    run.config?.skipExisting !== undefined
+      ? Boolean(run.config.skipExisting)
+      : typeof settings.skipExistingLots === "boolean"
+        ? settings.skipExistingLots
+        : true;
+  if (jobName === "catalog" && effectiveSkipExisting) {
+    try {
+      const targetYards =
+        Array.isArray(run.config?.yards) && run.config.yards.length
+          ? run.config.yards.map((y) => String(y).trim()).filter(Boolean)
+          : null;
+      const existing = await prisma.lot.findMany({
+        where: targetYards ? { yard: { in: targetYards } } : undefined,
+        select: { lotNumber: true, yard: true },
+      });
+      if (existing.length > 0) {
+        knownLotsFile = path.join(os.tmpdir(), `copart-known-${run.id}.txt`);
+        const lines = existing.map((r) => `${r.lotNumber}\t${r.yard ?? ""}`).join("\n") + "\n";
+        writeFileSync(knownLotsFile, lines, "utf8");
+        console.log(`[${ts()}] run ${run.id}: exported ${existing.length} known lots for skip-existing`);
+      }
+    } catch (e) {
+      console.warn(`[${ts()}] known lots export skipped:`, e.message);
+    }
+  }
+
   // A URL saved in Settings outranks the container env var: the whole point of
   // the field is to change browser endpoint without redeploying. Blank falls
   // back to the env var so an empty save does not disable scraping.
@@ -271,6 +306,7 @@ async function runOne(run) {
     BROWSERLESS_URL:
       savedBrowserless || BROWSERLESS || process.env.BROWSERLESS_URL || "",
     ...(shardDbPath ? { COPART_DB_PATH: shardDbPath } : {}),
+    ...(knownLotsFile ? { COPART_KNOWN_LOTS_FILE: knownLotsFile } : {}),
     PYTHONUNBUFFERED: "1",
   };
 
@@ -361,6 +397,13 @@ async function runOne(run) {
   if (partialSync) clearInterval(partialSync);
   buffer.alive = false;
   await flush;
+  if (knownLotsFile) {
+    try {
+      rmSync(knownLotsFile, { force: true });
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
 
   // The scraper persists to its own SQLite file; Postgres is what the panel
   // reads. Sync BEFORE the final write so the import output lands in the log

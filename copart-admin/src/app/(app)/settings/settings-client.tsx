@@ -51,6 +51,7 @@ export default function SettingsClient({
 }) {
   const [vals, setVals] = useState<Record<string, string>>({});
   const [imageDownload, setImageDownload] = useState(false);
+  const [skipExistingLots, setSkipExistingLots] = useState(true);
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -96,6 +97,7 @@ export default function SettingsClient({
           : "";
       setVals(next);
       setImageDownload(Boolean(s.imageDownload));
+      setSkipExistingLots(s.skipExistingLots === undefined ? true : Boolean(s.skipExistingLots));
 
       const jj = await jr.json();
       if (jr.ok) {
@@ -145,7 +147,7 @@ export default function SettingsClient({
 
     setSavingSettings(true);
     try {
-      const payload: Record<string, unknown> = { imageDownload };
+      const payload: Record<string, unknown> = { imageDownload, skipExistingLots };
       const clearableStrings = new Set(["browserlessUrl", "proxyUrl", "proxyPool"]);
       for (const [k, v] of Object.entries(vals)) {
         if (v.trim() === "") {
@@ -430,6 +432,21 @@ export default function SettingsClient({
                   )}
                 </label>
               </div>
+
+              <label className="checkrow">
+                <input
+                  type="checkbox"
+                  checked={skipExistingLots}
+                  disabled={!isAdmin}
+                  onChange={(e) => setSkipExistingLots(e.target.checked)}
+                />
+                <span>
+                  Skip already-fetched lots (except enrichment)
+                  <em className="field-hint">
+                    During catalog crawls, skip lots already stored in Postgres/SQLite and fast-skip fully crawled yards. Enrichment still runs on un-enriched lots.
+                  </em>
+                </span>
+              </label>
 
               <label className="checkrow">
                 <input
