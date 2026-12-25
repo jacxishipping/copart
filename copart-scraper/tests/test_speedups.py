@@ -200,6 +200,23 @@ class TestScraperSpeedups(unittest.TestCase):
                     os.environ["COPART_ENRICH_LOTS_FILE"] = prev
                 orch.store.close()
 
+    def test_parse_playwright_proxy_splits_credentials(self):
+        from copart.browser import parse_playwright_proxy
+
+        p1 = parse_playwright_proxy("http://myuser:myp%40ss@45.38.107.97:6014")
+        self.assertEqual(
+            p1,
+            {"server": "http://45.38.107.97:6014", "username": "myuser", "password": "myp@ss"},
+        )
+        p2 = parse_playwright_proxy("45.38.107.97:6014:opigpuxr:secret123")
+        self.assertEqual(
+            p2,
+            {"server": "http://45.38.107.97:6014", "username": "opigpuxr", "password": "secret123"},
+        )
+        p3 = parse_playwright_proxy("socks5://10.0.0.1:1080")
+        self.assertEqual(p3, {"server": "socks5://10.0.0.1:1080"})
+        self.assertIsNone(parse_playwright_proxy(""))
+
 
 if __name__ == "__main__":
     unittest.main()

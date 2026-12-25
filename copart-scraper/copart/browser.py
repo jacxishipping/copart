@@ -22,6 +22,7 @@ import json
 import logging
 import random
 from typing import Any, Optional
+from urllib.parse import unquote, urlparse
 
 from .config import BrowserEngine, Settings
 
@@ -86,6 +87,40 @@ STEALTH_PAGE_SCRIPT = r"""
 """
 
 
+def parse_playwright_proxy(raw: Optional[str]) -> Optional[dict[str, str]]:
+    """Convert a proxy string into Playwright/Patchright's required proxy dict.
+
+    Chromium rejects credentials embedded inside `proxy["server"]` with
+    ERR_NO_SUPPORTED_PROXIES; username and password MUST be passed separately.
+    Supports both `http://user:pass@host:port` and Webshare `host:port:user:pass`.
+    """
+    if not raw or not str(raw).strip():
+        return None
+    s = str(raw).strip()
+    if "://" not in s:
+        parts = s.split(":")
+        if len(parts) == 4 and parts[1].isdigit():
+            host, port, user, pwd = parts
+            return {
+                "server": f"http://{host}:{port}",
+                "username": user,
+                "password": pwd,
+            }
+        s = f"http://{s}"
+
+    u = urlparse(s)
+    if not u.hostname:
+        return None
+    scheme = (u.scheme or "http").lower()
+    host_port = f"{u.hostname}:{u.port}" if u.port else u.hostname
+    out: dict[str, str] = {"server": f"{scheme}://{host_port}"}
+    if u.username:
+        out["username"] = unquote(u.username)
+    if u.password:
+        out["password"] = unquote(u.password)
+    return out
+
+
 class BrowserEngine2:
     """Owns one persistent anti-detect browser context with fingerprint
     consistent per proxy exit."""
@@ -134,15 +169,7 @@ class BrowserEngine2:
                 )
                 return
             engine = self.settings.engine
-            proxy = (
-                {"server": self.proxy_url}
-                if self.proxy_url
-                else (
-                    {"server": self.settings.proxy_server}
-                    if self.settings.proxy_server
-                    else None
-                )
-            )
+            proxy = parse_playwright_proxy(self.proxy_url or self.settings.proxy_server)
             if engine is BrowserEngine.PATCHRIGHT:
                 from patchright.async_api import async_playwright
 
@@ -309,7 +336,9 @@ class BrowserEngine2:
             self._pw = None
             log.info("browser stopped")
 
-    async def restart(self) -> None:
+    async def restart(self, proxy_url: Optional[str] = None) -> None:
+        if proxy_url is not None:
+            self.proxy_url = proxy_url
         await self.stop()
         await self.start()
 

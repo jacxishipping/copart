@@ -79,7 +79,9 @@ class Fetcher:
         self._req_count += 1
         if self._req_count % self.s.rotate_proxy_every_n_requests == 0 and self.rotator.enabled:
             self._proxy_now = await self.rotator.rotate()
-            await self.browser.restart()
+            await self.browser.restart(proxy_url=self._proxy_now)
+            async with self._page_lock:
+                self._page = None
 
     # ------------------------------------------------------------------
     async def html(self, url: str, checkpoint: bool = True) -> str:
@@ -101,7 +103,22 @@ class Fetcher:
                     continue
                 return html
             except Exception as e:
-                log.warning("html attempt=%d %s err=%s", attempt + 1, url, type(e).__name__)
+                detail = str(e).splitlines()[0][:140]
+                log.warning(
+                    "html attempt=%d %s err=%s (%s)",
+                    attempt + 1,
+                    url,
+                    type(e).__name__,
+                    detail,
+                )
+                if self.rotator.enabled and any(
+                    tok in detail for tok in ("ERR_PROXY", "ERR_TUNNEL", "ERR_CONNECTION", "ERR_TIMED_OUT")
+                ):
+                    self.rotator.penalize(self._proxy_now)
+                    self._proxy_now = await self.rotator.rotate()
+                    await self.browser.restart(proxy_url=self._proxy_now)
+                    async with self._page_lock:
+                        self._page = None
                 await asyncio.sleep(2 + attempt * 2)
         raise RuntimeError(f"html fetch failed after retries: {url}")
 

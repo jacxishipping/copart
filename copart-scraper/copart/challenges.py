@@ -121,10 +121,11 @@ class ChallengeSolver:
                 f"challenge persists after {self.settings.cf_block_restarts} escalations: {reason}"
             )
         log.warning("escalating challenge (%s) restart=%d", reason, self.restarts)
-        if self.proxy_rotator:
-            await self.proxy_rotator.rotate()
+        next_proxy = None
+        if self.proxy_rotator and self.proxy_rotator.enabled:
+            next_proxy = await self.proxy_rotator.rotate()
         if self.browser:
-            await self.browser.restart()
+            await self.browser.restart(proxy_url=next_proxy)
 
     def reset_budget(self) -> None:
         self.restarts = 0
