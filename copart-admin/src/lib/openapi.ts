@@ -835,6 +835,35 @@ export function buildOpenApiSpec(serverUrl = "") {
         },
       },
     },
+    "/api/v1/search/reindex": {
+      post: {
+        tags: ["Catalog"],
+        summary: "Trigger a full or incremental Meilisearch reindex from Postgres",
+        security: AUTH_REQUIRED,
+        "x-scope": "jobs",
+        requestBody: {
+          required: false,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  since: {
+                    type: "string",
+                    description: "Optional ISO timestamp for incremental reindex",
+                  },
+                },
+              },
+              example: {},
+            },
+          },
+        },
+        responses: {
+          "202": { description: "Reindex started in background" },
+          "503": { description: "Meilisearch not configured" },
+        },
+      },
+    },
   };
 
   return {

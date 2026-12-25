@@ -1,4 +1,15 @@
 import "server-only";
+import {
+  getMeiliStats,
+  syncLotsToMeilisearch as syncLotsToMeilisearchRaw,
+} from "../../shared/meilisearch.mjs";
+
+export function syncLotsToMeilisearch(
+  prisma: unknown,
+  opts?: { since?: string | null; batchSize?: number }
+): Promise<{ configured: boolean; index?: string; indexed: number; batches: number }> {
+  return syncLotsToMeilisearchRaw(prisma, opts as never);
+}
 
 export type MeiliConfig = {
   url: string;
@@ -24,10 +35,81 @@ function authHeaders(cfg: MeiliConfig): Record<string, string> {
   return h;
 }
 
+function escFilterValue(v: string): string {
+  return v.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+/**
+ * Translate common `/api/v1/lots` query params into Meilisearch filter expressions.
+ * Returns null if the query uses Postgres-only filters (like `saleId` or regex `runs`)
+ * so callers seamlessly fall back to Postgres.
+ */
+export function buildMeiliFilters(q: URLSearchParams): string[] | null {
+  for (const unsupported of ["saleId", "runs", "hasImages", "auctionFrom", "auctionTo", "vin"]) {
+    if (q.get(unsupported)) return null;
+  }
+  const filters: string[] = [];
+  const strMap: Array<[string, string]> = [
+    ["make", "make"],
+    ["model", "model"],
+    ["state", "yardState"],
+    ["yard", "yard"],
+    ["damage", "damage"],
+    ["titleType", "titleType"],
+  ];
+  for (const [param, attr] of strMap) {
+    const val = (q.get(param) ?? "").trim();
+    if (val) filters.push(`${attr} = "${escFilterValue(val)}"`);
+  }
+  const numBounds: Array<[string, string, ">=" | "<="]> = [
+    ["yearMin", "year", ">="],
+    ["yearMax", "year", "<="],
+    ["bidMin", "currentBid", ">="],
+    ["bidMax", "currentBid", "<="],
+    ["retailMin", "retailValue", ">="],
+    ["retailMax", "retailValue", "<="],
+    ["odoMax", "odometerMiles", "<="],
+  ];
+  for (const [param, attr, op] of numBounds) {
+    const raw = q.get(param);
+    if (raw !== null && raw.trim() !== "") {
+      const n = Number(raw);
+      if (Number.isFinite(n)) filters.push(`${attr} ${op} ${n}`);
+    }
+  }
+  if (q.get("hasBuyNow") === "1" || q.get("hasBuyNow") === "true") {
+    filters.push("buyNow > 0");
+  }
+  if (q.get("hasKeys") === "1" || q.get("hasKeys") === "true") {
+    filters.push('keysPresent = "YES"');
+  }
+  if (q.get("enriched") === "1" || q.get("enriched") === "true") {
+    filters.push("detailEnriched = true");
+  }
+  return filters;
+}
+
+export function buildMeiliSort(sort: string, dir: string): string[] | undefined {
+  const direction = dir === "asc" ? "asc" : "desc";
+  const map: Record<string, string> = {
+    currentBid: "currentBid",
+    buyNow: "buyNow",
+    retailValue: "retailValue",
+    year: "year",
+    odometer: "odometerMiles",
+    scrapedAt: "scrapedAtMs",
+  };
+  const attr = map[sort];
+  return attr ? [`${attr}:${direction}`] : undefined;
+}
+
 export async function pingMeilisearch(): Promise<{
   engine: "meilisearch" | "postgres-trgm";
   configured: boolean;
   ok: boolean;
+  index?: string;
+  documents?: number;
+  isIndexing?: boolean;
   latencyMs?: number;
 }> {
   const cfg = getMeilisearchConfig();
@@ -36,14 +118,20 @@ export async function pingMeilisearch(): Promise<{
   }
   const t0 = Date.now();
   try {
-    const res = await fetch(`${cfg.url}/health`, {
-      headers: authHeaders(cfg),
-      signal: AbortSignal.timeout(3000),
-    });
+    const [healthRes, stats] = await Promise.all([
+      fetch(`${cfg.url}/health`, {
+        headers: authHeaders(cfg),
+        signal: AbortSignal.timeout(3000),
+      }),
+      getMeiliStats(cfg),
+    ]);
     return {
       engine: "meilisearch",
       configured: true,
-      ok: res.ok,
+      ok: healthRes.ok,
+      index: cfg.index,
+      documents: stats?.numberOfDocuments ?? 0,
+      isIndexing: stats?.isIndexing ?? false,
       latencyMs: Date.now() - t0,
     };
   } catch {
@@ -51,6 +139,7 @@ export async function pingMeilisearch(): Promise<{
       engine: "meilisearch",
       configured: true,
       ok: false,
+      index: cfg.index,
       latencyMs: Date.now() - t0,
     };
   }

@@ -1,6 +1,11 @@
 import { prisma } from "@/lib/db";
 import { buildLotOrderBy, buildLotWhere } from "@/lib/lot-query";
-import { isMeilisearchConfigured, searchLotsMeilisearch } from "@/lib/search-engine";
+import {
+  buildMeiliFilters,
+  buildMeiliSort,
+  isMeilisearchConfigured,
+  searchLotsMeilisearch,
+} from "@/lib/search-engine";
 import {
   LOT_SUMMARY_SELECT,
   corsPreflight,
@@ -65,19 +70,21 @@ export function GET(req: Request) {
 
     // Optional Meilisearch fast path when free-text ?q= is provided and MEILISEARCH_URL is set.
     const freeText = (q.get("q") ?? "").trim();
-    if (freeText && !cursorParam && isMeilisearchConfigured()) {
+    const meiliFilter = freeText && !cursorParam && isMeilisearchConfigured()
+      ? buildMeiliFilters(q)
+      : null;
+    if (freeText && !cursorParam && meiliFilter !== null) {
       const meili = await searchLotsMeilisearch(freeText, {
         limit: perPage,
         offset: skip,
+        filter: meiliFilter,
+        sort: q.get("sort") ? buildMeiliSort(sort, dir) : undefined,
       });
       if (meili && meili.lotNumbers.length > 0) {
-        const meiliWhere = {
-          AND: [where, { lotNumber: { in: meili.lotNumbers } }],
-        };
         const hydrated = full
-          ? await prisma.lot.findMany({ where: meiliWhere as never })
+          ? await prisma.lot.findMany({ where: { lotNumber: { in: meili.lotNumbers } } })
           : await prisma.lot.findMany({
-              where: meiliWhere as never,
+              where: { lotNumber: { in: meili.lotNumbers } },
               select: LOT_SUMMARY_SELECT,
             });
         const byId = new Map(hydrated.map((r) => [r.lotNumber, r]));

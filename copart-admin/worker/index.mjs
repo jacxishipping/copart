@@ -24,6 +24,11 @@ import {
   publishEvent,
   startBullWorker,
 } from "../shared/redis.mjs";
+import {
+  backfillMeiliIfEmpty,
+  getMeiliConfig,
+  syncLotsToMeilisearch,
+} from "../shared/meilisearch.mjs";
 
 const prisma = new PrismaClient();
 
@@ -336,6 +341,21 @@ async function runOne(run) {
   if (code === 0 || killedByTimeout) {
     await syncToPostgres(run, scraperDir, buffer);
     await invalidateCatalogCaches();
+    if (getMeiliConfig()) {
+      try {
+        const sinceIso = run.startedAt
+          ? new Date(new Date(run.startedAt).getTime() - 5 * 60_000).toISOString()
+          : null;
+        const mRes = await syncLotsToMeilisearch(prisma, { since: sinceIso });
+        appendLog(
+          run.id,
+          `\n${ts()} meilisearch: indexed ${mRes.indexed} lots into "${mRes.index}"\n`,
+          buffer
+        );
+      } catch (e) {
+        appendLog(run.id, `\n${ts()} meilisearch sync failed: ${e.message}\n`, buffer);
+      }
+    }
     void publishEvent("catalog.synced", {
       runId: run.id,
       jobName,
@@ -698,6 +718,8 @@ async function main() {
     `  browserless : ${BROWSERLESS ? BROWSERLESS.replace(/token=[^&]*/, "token=***") : "(not set — using local Chrome)"}`
   );
   console.log(`  redis/bull  : ${getRedisUrl() ? "enabled (BullMQ + Pub/Sub)" : "disabled (Postgres polling)"}`);
+  const meiliCfg = getMeiliConfig();
+  console.log(`  meilisearch : ${meiliCfg ? `enabled (index=${meiliCfg.index})` : "disabled (Postgres pg_trgm)"}`);
   console.log(`  poll        : ${POLL_MS}ms`);
   console.log(`  scheduler   : cron evaluator active (UTC)`);
 
@@ -716,6 +738,9 @@ async function main() {
   await reconcileOnBoot();
   await writeHeartbeat();
   const hbTimer = setInterval(() => void writeHeartbeat(), HEARTBEAT_MS);
+
+  // Backfill Meilisearch in the background on startup if the index is currently empty.
+  void backfillMeiliIfEmpty(prisma, (msg) => console.log(`[${ts()}] ${msg}`));
 
   bullWorker = startBullWorker(async ({ runId }) => {
     if (stopping || !runId) return;
