@@ -282,7 +282,7 @@ export async function analyzeLotWithAi(
     }
   }
 
-  const model = (process.env.GEMINI_VISION_MODEL ?? "gemini-2.5-flash").trim();
+  const model = (process.env.GEMINI_VISION_MODEL ?? "gemini-3.5-flash-lite").trim();
   const prompt = `You are a professional auto auction damage appraiser. Inspect the vehicle metadata and photos and return ONLY valid JSON with keys:
 {
   "airbagsDeployed": "yes" | "no" | "unknown",
