@@ -100,6 +100,10 @@ class Store:
             self._conn.executescript(SCHEMA)
             self._migrate()
             self._conn.commit()
+            try:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.OperationalError:
+                pass
 
     # Columns added after the first schema; ALTERed in for existing DBs.
     MIGRATIONS = (

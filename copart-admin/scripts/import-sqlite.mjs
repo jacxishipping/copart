@@ -26,12 +26,24 @@ const prisma = new PrismaClient();
 // Copy the catalog to a writable temp file first: better-sqlite3 cannot open a
 // database that lives on a read-only bind mount (SQLITE_CANTOPEN), even with
 // readonly:true.
-const { copyFileSync } = await import("node:fs");
+const { copyFileSync, existsSync, rmSync } = await import("node:fs");
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 const LOCAL = join(tmpdir(), `import-${process.pid}.db`);
 copyFileSync(SRC, LOCAL);
-const sqlite = new Database(LOCAL, { readonly: true, fileMustExist: true });
+// SQLite runs in WAL mode: copy sidecar -wal and -shm files so recent uncommitted/uncheckpointed
+// transactions (and newly created tables) are visible in the snapshot.
+for (const suffix of ["-wal", "-shm"]) {
+  if (existsSync(`${SRC}${suffix}`)) {
+    try {
+      copyFileSync(`${SRC}${suffix}`, `${LOCAL}${suffix}`);
+    } catch {
+      /* ignore if checkpointed away between existsSync and copy */
+    }
+  }
+}
+// Open read-write on our private temp copy so SQLite can replay WAL cleanly.
+const sqlite = new Database(LOCAL, { fileMustExist: true });
 
 const num = (v) => {
   if (v === null || v === undefined || v === "") return null;
@@ -95,6 +107,14 @@ const odometerMiles = (v) => {
 
 async function main() {
   console.log(`source: ${SRC}`);
+
+  const hasSales = sqlite
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='sales'")
+    .get();
+  if (!hasSales) {
+    console.log("sqlite tables not initialized yet; skipping this sync tick.");
+    return;
+  }
 
   // --- sales ---
   const sales = sqlite.prepare("SELECT * FROM sales").all();
@@ -348,4 +368,11 @@ main()
   .finally(async () => {
     await prisma.$disconnect();
     sqlite.close();
+    for (const suffix of ["", "-wal", "-shm"]) {
+      try {
+        rmSync(`${LOCAL}${suffix}`, { force: true });
+      } catch {
+        /* best-effort cleanup */
+      }
+    }
   });
