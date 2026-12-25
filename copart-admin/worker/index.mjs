@@ -15,6 +15,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
+import { buildJobArgv, JOB_TIMEOUT_MIN } from "../shared/jobs.mjs";
 
 const prisma = new PrismaClient();
 
@@ -24,31 +25,7 @@ const SCRAPER_DIR = process.env.SCRAPER_DIR ?? "../copart-scraper";
 const BROWSERLESS = process.env.BROWSERLESS_URL ?? "";
 const LOG_TAIL = 60_000;
 
-/**
- * Allowlist: job name -> argv. Never build argv from user input.
- * `config` only supplies bounded numeric flags.
- */
-const JOBS = {
-  catalog: (cfg) => {
-    const a = ["-m", "copart", "full"];
-    if (cfg?.maxYards) a.push("--max-yards", String(cfg.maxYards));
-    else a.push("--once");
-    return a;
-  },
-  incremental: (cfg) => {
-    const a = ["-m", "copart", "incremental", "--once"];
-    if (cfg?.maxYards) a.push("--max-yards", String(cfg.maxYards));
-    return a;
-  },
-  enrich: (cfg) => {
-    const a = ["-m", "copart", "enrich"];
-    if (cfg?.maxLots) a.push("--max-lots", String(cfg.maxLots));
-    if (!cfg?.maxLots) a.push("--loop");
-    return a;
-  },
-};
-
-const TIMEOUT_MIN = { catalog: 240, incremental: 90, enrich: 600 };
+const TIMEOUT_MIN = JOB_TIMEOUT_MIN;
 
 function ts() {
   return new Date().toISOString().replace("T", " ").slice(0, 19);
@@ -186,14 +163,14 @@ function writeRunConfig(scraperDir, settings) {
 
 async function runOne(run) {
   const jobName = run.jobName;
-  const build = JOBS[jobName];
-  if (!build) {
+  const argv = buildJobArgv(jobName, run.config ?? {});
+  if (!argv) {
     await prisma.jobRun.update({
       where: { id: run.id },
       data: {
         status: "failed",
         finishedAt: new Date(),
-        message: `Unknown job: ${jobName}`,
+        message: `Invalid job or config: ${jobName}`,
       },
     });
     return;
@@ -225,7 +202,6 @@ async function runOne(run) {
     console.error(`[${ts()}] could not build run config:`, e.message);
   }
 
-  const argv = build(run.config ?? {});
   if (configPath) {
     // `--config` is an option of the scraper's own parser, which starts after
     // the module name. Putting it first makes the Python interpreter claim it:
@@ -552,10 +528,16 @@ async function claim() {
     });
   }
 
-  const next = await prisma.jobRun.findFirst({
-    where: { status: "queued" },
-    orderBy: { createdAt: "asc" },
-  });
+  // Prioritise on-demand API lot refreshes ahead of long batch jobs.
+  const next =
+    (await prisma.jobRun.findFirst({
+      where: { status: "queued", jobName: "refresh" },
+      orderBy: { createdAt: "asc" },
+    })) ??
+    (await prisma.jobRun.findFirst({
+      where: { status: "queued" },
+      orderBy: { createdAt: "asc" },
+    }));
   if (!next) return false;
   await runOne(next);
   return true;

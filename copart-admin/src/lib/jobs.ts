@@ -1,5 +1,6 @@
 import "server-only";
 import { prisma } from "./db";
+export { MAX_REFRESH_LOTS, parseRefreshLotNumbers } from "../../shared/jobs.mjs";
 
 /**
  * Job names map to scraper subcommands. The worker executes these.
@@ -24,6 +25,12 @@ export const JOB_DEFS = {
     cmd: ["enrich", "--loop"],
     timeoutMin: 600,
   },
+  refresh: {
+    label: "On-demand lot refresh",
+    description: "Live-fetch and enrich specific lot numbers on demand.",
+    cmd: ["lot"],
+    timeoutMin: 15,
+  },
 } as const;
 
 export type JobName = keyof typeof JOB_DEFS;
@@ -44,7 +51,9 @@ export async function enqueue(
   jobName: JobName,
   opts: { trigger?: string; startedBy?: string | null; config?: unknown } = {}
 ) {
-  if (await hasActiveRun(jobName)) {
+  // Batch jobs are serialised one-at-a-time per name; on-demand `refresh`
+  // requests may queue independently so API callers don't block each other.
+  if (jobName !== "refresh" && (await hasActiveRun(jobName))) {
     throw new Error(`${jobName} is already queued or running.`);
   }
   const job = await prisma.job.upsert({

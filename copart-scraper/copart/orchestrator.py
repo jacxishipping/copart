@@ -22,7 +22,7 @@ from .fetcher import Fetcher
 from .images import ImageDownloader
 from .models import Bid, Lot, Sale
 from .proxy import ProxyRotator
-from .scraper import CopartScraper
+from .scraper import BASE, CopartScraper
 from .storage import Store
 
 log = logging.getLogger("copart.orchestrator")
@@ -223,3 +223,103 @@ class Orchestrator:
         await self.browser.stop()
         return {"yards": len(yards), "bid_updates": changed,
                 "elapsed_s": round(time.time() - t0, 1)}
+
+    async def refresh_lots(self, lot_numbers: list[str]) -> dict:
+        """Fetch and enrich specific lot numbers on demand (even if not yet stored)."""
+        t0 = time.time()
+        clean: list[str] = []
+        seen: set[str] = set()
+        for raw in lot_numbers:
+            s = str(raw or "").strip()
+            if s.isdigit() and 5 <= len(s) <= 12 and s not in seen:
+                seen.add(s)
+                clean.append(s)
+
+        if not clean:
+            return {
+                "requested": 0,
+                "refreshed": 0,
+                "failed": 0,
+                "lot_numbers": [],
+                "lots_total": self.store.lot_count(),
+                "elapsed_s": 0.0,
+            }
+
+        await self.browser.start()
+        refreshed = 0
+        failed = 0
+        try:
+            for ln in clean:
+                if self._stop.is_set():
+                    break
+                try:
+                    rows, _ = self.store._query(
+                        "SELECT lot_number, sale_id, auction_date, yard, yard_state, title_type,"
+                        " damage, odometer, year, make, model, trim, body_style, engine, drive,"
+                        " transmission, fuel, color, keys_present, current_bid, buy_now,"
+                        " retail_value, min_bid, special_bid, bid_status, sale_status,"
+                        " image_count, images, vin, lot_url, extra,"
+                        " condition, secondary_damage, title_state, vehicle_type, slug,"
+                        " seller, cylinders, lot_description, exterior_color, interior_color"
+                        " FROM lots WHERE lot_number=?",
+                        (ln,),
+                    )
+                    if rows:
+                        r = rows[0]
+                        lot = Lot(
+                            lot_number=ln, sale_id=r[1] or "",
+                            auction_date=r[2] or "", yard=r[3] or "",
+                            yard_state=r[4] or "", title_type=r[5] or "",
+                            damage=r[6] or "", odometer=r[7] or "",
+                            year=r[8] or "", make=r[9] or "", model=r[10] or "",
+                            trim=r[11] or "", body_style=r[12] or "",
+                            engine=r[13] or "", drive=r[14] or "",
+                            transmission=r[15] or "", fuel=r[16] or "",
+                            color=r[17] or "", keys_present=r[18] or "",
+                            current_bid=float(r[19] or 0), buy_now=float(r[20] or 0),
+                            retail_value=float(r[21] or 0),
+                            min_bid=float(r[22] or 0),
+                            special_bid=float(r[23] or 0),
+                            bid_status=r[24] or "", sale_status=r[25] or "",
+                            image_count=int(r[26] or 0),
+                            images=json.loads(r[27] or "[]"), vin=r[28] or "",
+                            lot_url=r[29] or f"{BASE}/lot/{ln}",
+                            extra=json.loads(r[30] or "{}"),
+                            condition=r[31] or "",
+                            secondary_damage=r[32] or "",
+                            title_state=r[33] or "",
+                            vehicle_type=r[34] or "", slug=r[35] or "",
+                            seller=r[36] or "", cylinders=r[37] or "",
+                            lot_description=r[38] or "",
+                            exterior_color=r[39] or "",
+                            interior_color=r[40] or "",
+                        )
+                    else:
+                        lot = Lot(lot_number=ln, lot_url=f"{BASE}/lot/{ln}")
+
+                    lot = await self.scraper.lot_detail(lot)
+                    if self.s.image_dl and lot.images:
+                        try:
+                            lot.extra["images_downloaded"] = await self.images.download(lot)
+                        except Exception as e:
+                            log.debug("image dl %s: %s", ln, e)
+                    if lot.detail_enriched:
+                        self.store.upsert_lot(lot)
+                        refreshed += 1
+                    else:
+                        failed += 1
+                except Exception as e:
+                    log.warning("refresh lot %s failed: %s", ln, e)
+                    failed += 1
+        finally:
+            await self.fetcher.stop()
+            await self.browser.stop()
+
+        return {
+            "requested": len(clean),
+            "refreshed": refreshed,
+            "failed": failed,
+            "lot_numbers": clean,
+            "lots_total": self.store.lot_count(),
+            "elapsed_s": round(time.time() - t0, 1),
+        }

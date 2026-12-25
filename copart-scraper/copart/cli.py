@@ -94,6 +94,12 @@ async def _run_enrich(s: Settings, max_lots: int, loop: bool):
     print(json.dumps({"enriched": total, "lots_total": orch.store.lot_count()}, indent=2))
 
 
+async def _run_lot(s: Settings, lot_numbers: list[str]):
+    orch = _build(s)
+    stats = await orch.refresh_lots(lot_numbers)
+    print(json.dumps({"mode": "lot", **stats}, indent=2))
+
+
 def _stats(s: Settings) -> None:
     """Coverage + progress report over the stored DB."""
     st = Store(s.db_path)
@@ -165,6 +171,9 @@ def main():
     p_enr.add_argument("--loop", action="store_true",
                        help="keep enriching until no unenriched lots remain")
 
+    p_lot = sub.add_parser("lot", help="fetch and enrich specific lot numbers on demand")
+    p_lot.add_argument("lots", nargs="+", help="one or more numeric Copart lot numbers")
+
     p_exp = sub.add_parser("export")
     p_exp.add_argument("--format", choices=["json", "csv", "sqlite"], default="json")
     p_exp.add_argument("--out", required=True)
@@ -186,6 +195,8 @@ def main():
         asyncio.run(_run_incremental(s, args.interval, args.once, args.max_yards))
     elif args.cmd == "enrich":
         asyncio.run(_run_enrich(s, args.max_lots or s.enrich_max_lots, args.loop))
+    elif args.cmd == "lot":
+        asyncio.run(_run_lot(s, args.lots))
     elif args.cmd == "stats":
         _stats(s)
     elif args.cmd == "export":
