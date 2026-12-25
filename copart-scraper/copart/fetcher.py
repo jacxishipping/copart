@@ -23,6 +23,31 @@ log = logging.getLogger("copart.fetch")
 BASE = "https://www.copart.com"
 
 
+class AdaptiveThrottle:
+    """Dynamically scales request delay: fast on clean 200s, backs off on 429/challenges."""
+
+    def __init__(self, base_delay_s: tuple[float, float] = (0.3, 1.0)):
+        lo, hi = base_delay_s
+        self.lo = max(0.05, float(min(lo, hi)))
+        self.hi = max(self.lo, float(max(lo, hi)))
+        self.scale: float = 1.0
+        self._clean_streak: int = 0
+
+    def on_success(self) -> None:
+        self._clean_streak += 1
+        if self._clean_streak >= 15:
+            self._clean_streak = 0
+            self.scale = max(0.5, round(self.scale * 0.9, 3))
+
+    def on_throttle(self) -> None:
+        self._clean_streak = 0
+        self.scale = min(8.0, max(2.0, round(self.scale * 2.0, 3)))
+
+    def next_delay(self) -> float:
+        raw = random.uniform(self.lo, self.hi) * self.scale
+        return max(0.1, min(20.0, raw))
+
+
 class Fetcher:
     def __init__(self, settings: Settings, browser: BrowserEngine2,
                  solver: ChallengeSolver, rotator: ProxyRotator):
@@ -34,6 +59,7 @@ class Fetcher:
         self._req_count = 0
         self._page: Optional[Any] = None
         self._page_lock = asyncio.Lock()
+        self.throttle = AdaptiveThrottle(settings.request_delay_s)
 
     # ------------------------------------------------------------------
     async def _get_page(self):
@@ -42,9 +68,11 @@ class Fetcher:
                 self._page = await self.browser.new_page()
             return self._page
 
-    def _jitter(self):
-        lo, hi = self.s.request_delay_s
-        return random.uniform(lo, hi)
+    def _jitter(self) -> float:
+        return self.throttle.next_delay()
+
+    async def wait_jitter(self) -> None:
+        await asyncio.sleep(self._jitter())
 
     # ------------------------------------------------------------------
     async def _check_rotation(self):
@@ -117,21 +145,26 @@ class Fetcher:
                 status = result.get("status")
                 text = result.get("text", "")
                 if status == 403 or "cf-mitigated" in text.lower():
+                    self.throttle.on_throttle()
                     await self.solver.escalate(f"api 403 {url}")
                     continue
                 if status == 429:
+                    self.throttle.on_throttle()
                     await asyncio.sleep(random.uniform(4, 9))
                     continue
                 # A block can arrive as 200 + challenge HTML. Parsing that as
                 # JSON fails silently and the lot is stored empty, so treat it
                 # as a hard rate-limit and back off instead of retrying hot.
                 if looks_like_challenge_body(text):
+                    self.throttle.on_throttle()
                     log.warning("api challenged status=%s len=%d %s", status, len(text), url)
                     await asyncio.sleep(random.uniform(8, 15))
                     await self.solver.escalate(f"api challenge body {url}")
                     continue
                 try:
-                    return json.loads(text)
+                    parsed = json.loads(text)
+                    self.throttle.on_success()
+                    return parsed
                 except json.JSONDecodeError:
                     log.warning("api non-json status=%s len=%d", status, len(text))
                     last_err = RuntimeError("non-json response")
@@ -176,18 +209,23 @@ class Fetcher:
                 status = result.get("status")
                 text = result.get("text", "")
                 if status == 403:
+                    self.throttle.on_throttle()
                     await self.solver.escalate(f"post 403 {url}")
                     continue
                 if status == 429:
+                    self.throttle.on_throttle()
                     await asyncio.sleep(random.uniform(4, 9))
                     continue
                 if looks_like_challenge_body(text):
+                    self.throttle.on_throttle()
                     log.warning("post challenged status=%s len=%d %s", status, len(text), url)
                     await asyncio.sleep(random.uniform(8, 15))
                     await self.solver.escalate(f"post challenge body {url}")
                     continue
                 try:
-                    return json.loads(text)
+                    parsed = json.loads(text)
+                    self.throttle.on_success()
+                    return parsed
                 except json.JSONDecodeError:
                     log.warning("post non-json status=%s len=%d", status, len(text))
                     last_err = RuntimeError("non-json")

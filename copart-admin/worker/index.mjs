@@ -12,7 +12,7 @@
  * panel, pointed at the same DATABASE_URL.
  */
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
@@ -137,7 +137,7 @@ async function readSettings() {
 }
 
 /** Build a config.json for this run by overlaying DB settings on the base file. */
-function writeRunConfig(scraperDir, settings) {
+function writeRunConfig(scraperDir, settings, runId = "default") {
   const basePath = path.join(scraperDir, "config.json");
   let base = {};
   try {
@@ -176,7 +176,8 @@ function writeRunConfig(scraperDir, settings) {
 
   const dir = path.join(scraperDir, "data", "run-configs");
   mkdirSync(dir, { recursive: true });
-  const outPath = path.join(dir, "config.json");
+  const safeId = String(runId || "default").replace(/[^a-zA-Z0-9_-]/g, "");
+  const outPath = path.join(dir, `config-${safeId}.json`);
   writeFileSync(outPath, JSON.stringify(base, null, 2), "utf8");
   return outPath;
 }
@@ -217,7 +218,7 @@ async function runOne(run) {
   let settings = {};
   try {
     settings = await readSettings();
-    configPath = writeRunConfig(scraperDir, settings);
+    configPath = writeRunConfig(scraperDir, settings, run.id);
   } catch (e) {
     console.error(`[${ts()}] could not build run config:`, e.message);
   }
@@ -231,6 +232,11 @@ async function runOne(run) {
     else argv.unshift("--config", configPath);
   }
 
+  const isSharded = Number(run.config?.shardTotal ?? 0) > 1;
+  const shardDbPath = isSharded
+    ? path.join(os.tmpdir(), `copart-shard-${run.id}.db`)
+    : null;
+
   // A URL saved in Settings outranks the container env var: the whole point of
   // the field is to change browser endpoint without redeploying. Blank falls
   // back to the env var so an empty save does not disable scraping.
@@ -240,6 +246,7 @@ async function runOne(run) {
     // The scraper honours these for headless/CDP mode.
     BROWSERLESS_URL:
       savedBrowserless || BROWSERLESS || process.env.BROWSERLESS_URL || "",
+    ...(shardDbPath ? { COPART_DB_PATH: shardDbPath } : {}),
     PYTHONUNBUFFERED: "1",
   };
 
@@ -306,7 +313,7 @@ async function runOne(run) {
     ? setInterval(() => {
         if (!buffer.alive) return;
         const from = syncWatermark;
-        syncToPostgres(run, scraperDir, buffer, from)
+        syncToPostgres(run, scraperDir, buffer, from, shardDbPath)
           .then((ok) => {
             // Only advance on success, so a failed sync is retried over a wider
             // window instead of silently dropping a slice of rows.
@@ -339,7 +346,16 @@ async function runOne(run) {
   // reads Postgres, and only the scraper's local SQLite had the rows.
   // Sync on any exit where the child actually did work.
   if (code === 0 || killedByTimeout) {
-    await syncToPostgres(run, scraperDir, buffer);
+    await syncToPostgres(run, scraperDir, buffer, null, shardDbPath);
+    if (shardDbPath) {
+      for (const suffix of ["", "-wal", "-shm"]) {
+        try {
+          rmSync(`${shardDbPath}${suffix}`, { force: true });
+        } catch {
+          /* best-effort temp cleanup */
+        }
+      }
+    }
     await invalidateCatalogCaches();
     if (getMeiliConfig()) {
       try {
@@ -454,8 +470,14 @@ async function runOne(run) {
  * Push the scraper's SQLite catalog into Postgres so the panel sees the work.
  * import-sqlite.mjs upserts on primary keys, so repeated runs are safe.
  */
-async function syncToPostgres(run, scraperDir, buffer, sinceOverride = null) {
-  const dbPath = path.join(scraperDir, "data", "copart.db");
+async function syncToPostgres(
+  run,
+  scraperDir,
+  buffer,
+  sinceOverride = null,
+  dbPathOverride = null
+) {
+  const dbPath = dbPathOverride || path.join(scraperDir, "data", "copart.db");
   if (!existsSync(dbPath)) {
     appendLog(run.id, `\n${ts()} sync skipped: ${dbPath} not found\n`, buffer);
     return false;

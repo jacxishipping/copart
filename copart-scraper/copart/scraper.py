@@ -134,35 +134,75 @@ class CopartScraper:
         log.info("discovered %d upcoming sales from calendar", len(sales))
         return sales
 
+    async def _sleep_jitter(self) -> None:
+        if hasattr(self.f, "wait_jitter"):
+            await self.f.wait_jitter()
+        else:
+            await asyncio.sleep(random.uniform(*self.s.request_delay_s))
+
     # ==================================================================
     # LOT LISTING — per yard via the Solr search API
     # ==================================================================
     async def lots_for_yard(self, yard_number: str, max_lots: Optional[int] = None) -> list[Lot]:
+        page_size = max(50, min(100, int(getattr(self.s, "page_size", 100))))
+        page_conc = max(1, min(6, int(getattr(self.s, "yard_page_concurrency", 3))))
+        filters = {"YARD_NUMBER": [f"yard_number:{yard_number}"]}
+
+        # Page 0 tells us totalElements so remaining pages can be fetched in parallel.
+        res0 = await self._search(filters, page=0, size=page_size)
+        content0 = res0.get("content") or []
+        total = int(res0.get("totalElements") or 0)
+        log.info("yard %s total lots: %d (page_size=%d)", yard_number, total, page_size)
+        if not content0:
+            return []
+
         lots: list[Lot] = []
-        page_size = 50
-        page = 0
-        total = None
-        while True:
-            res = await self._search({"YARD_NUMBER": [f"yard_number:{yard_number}"]},
-                                     page=page, size=page_size)
-            content = res.get("content") or []
-            if total is None:
-                total = int(res.get("totalElements") or 0)
-                log.info("yard %s total lots: %d", yard_number, total)
-            if not content:
-                break
-            for row in content:
-                lot = self._solr_to_lot(row)
-                if lot:
-                    lots.append(lot)
-            if max_lots and len(lots) >= max_lots:
-                lots = lots[:max_lots]
-                break
-            page += 1
-            if page * page_size >= total:
-                break
-            await asyncio.sleep(random.uniform(*self.s.request_delay_s))
-        return lots
+        for row in content0:
+            lot = self._solr_to_lot(row)
+            if lot:
+                lots.append(lot)
+
+        target_total = min(total, max_lots) if max_lots else total
+        if len(lots) >= target_total or target_total <= page_size:
+            return lots[:max_lots] if max_lots else lots
+
+        total_pages = (target_total + page_size - 1) // page_size
+        remaining_pages = list(range(1, total_pages))
+
+        if page_conc == 1 or len(remaining_pages) == 1:
+            for p in remaining_pages:
+                await self._sleep_jitter()
+                res = await self._search(filters, page=p, size=page_size)
+                content = res.get("content") or []
+                if not content:
+                    break
+                for row in content:
+                    lot = self._solr_to_lot(row)
+                    if lot:
+                        lots.append(lot)
+                if max_lots and len(lots) >= max_lots:
+                    break
+        else:
+            psem = asyncio.Semaphore(page_conc)
+            page_results: dict[int, list[Lot]] = {}
+
+            async def fetch_page(p: int) -> None:
+                async with psem:
+                    await self._sleep_jitter()
+                    res = await self._search(filters, page=p, size=page_size)
+                    content = res.get("content") or []
+                    parsed: list[Lot] = []
+                    for row in content:
+                        lot = self._solr_to_lot(row)
+                        if lot:
+                            parsed.append(lot)
+                    page_results[p] = parsed
+
+            await asyncio.gather(*(fetch_page(p) for p in remaining_pages))
+            for p in remaining_pages:
+                lots.extend(page_results.get(p, ()))
+
+        return lots[:max_lots] if max_lots else lots
 
     async def lots_for_sale_window(self, days_ahead: int = 7) -> list[Lot]:
         """All lots auctioning within the next N days (any yard)."""
@@ -170,7 +210,7 @@ class CopartScraper:
         end_ms = now_ms + days_ahead * 86_400_000
         lo = f"auction_date_utc:[{now_ms} TO {end_ms}]"
         lots: list[Lot] = []
-        page_size = 50
+        page_size = max(50, min(100, int(getattr(self.s, "page_size", 100))))
         page = 0
         while True:
             res = await self._search({"AUCTION_DATE": [lo]}, page=page, size=page_size)
@@ -185,7 +225,7 @@ class CopartScraper:
             page += 1
             if page * page_size >= total:
                 break
-            await asyncio.sleep(random.uniform(*self.s.request_delay_s))
+            await self._sleep_jitter()
         log.info("window %dd: %d lots", days_ahead, len(lots))
         return lots
 
@@ -308,12 +348,20 @@ class CopartScraper:
         primary_ok = False
         cr_damages = None
 
+        # Steps 1, 2, and 3 are independent API calls — fire them in parallel (~3x faster).
+        referer = f"{BASE}/lot/{ln}"
+        detail_res, img_res, ann_res = await asyncio.gather(
+            self.f.api_json(f"{BASE}/public/data/lotdetails/solr/{ln}", referer=referer),
+            self.f.page_post(self.IMAGES_URL, {"lotNumber": int(ln)}, referer=referer),
+            self.f.api_json(f"{BASE}/public/data/lot/{ln}/vehicleAnnouncements", referer=referer),
+            return_exceptions=True,
+        )
+
         # 1) primary detail record (all spec fields + cr_damages)
-        try:
-            r = await self.f.api_json(
-                f"{BASE}/public/data/lotdetails/solr/{ln}",
-                referer=f"{BASE}/lot/{ln}")
-            ld = ((r or {}).get("data") or {}).get("lotDetails") or {}
+        if isinstance(detail_res, Exception):
+            log.debug("lotdetail api failed %s: %s", ln, detail_res)
+        else:
+            ld = ((detail_res or {}).get("data") or {}).get("lotDetails") or {}
             if ld:
                 primary_ok = True
                 cr_damages = ld.get("cr_damages")
@@ -371,15 +419,12 @@ class CopartScraper:
                 lot.extra.setdefault("vehicle_type", ld.get("vehTypDesc"))
                 lot.extra["reserve_met"] = bool(dyn.get("sellerReserveMet"))
                 lot.extra["lot_sold"] = bool(dyn.get("lotSold"))
-        except Exception as e:
-            log.debug("lotdetail api failed %s: %s", ln, e)
 
         # 2) images (full gallery + engine video, thumbnail, hi-res)
-        try:
-            payload = {"lotNumber": int(ln)}
-            r = await self.f.page_post(self.IMAGES_URL, payload,
-                                       referer=f"{BASE}/lot/{ln}")
-            il = ((r or {}).get("data") or {}).get("imagesList") or {}
+        if isinstance(img_res, Exception):
+            log.debug("images api failed %s: %s", ln, img_res)
+        else:
+            il = ((img_res or {}).get("data") or {}).get("imagesList") or {}
             imgs = il.get("IMAGE") or []
             if imgs:
                 urls, thumbs, hires, types = [], [], [], []
@@ -405,23 +450,17 @@ class CopartScraper:
                     lot.extra["engine_video"] = [
                         v.get("highResUrl") or v.get("fullUrl")
                         for v in vids if isinstance(v, dict)]
-                ok = True
-        except Exception as e:
-            log.debug("images api failed %s: %s", ln, e)
 
         # 3) vehicle announcements (one owner, fleet vehicle, etc.)
-        try:
-            a = await self.f.api_json(f"{BASE}/public/data/lot/{ln}/vehicleAnnouncements",
-                                      referer=f"{BASE}/lot/{ln}")
-            ann = ((a or {}).get("data") or {}).get("vehicleAnnouncements") or {}
+        if isinstance(ann_res, Exception):
+            log.debug("announcements api failed %s: %s", ln, ann_res)
+        else:
+            ann = ((ann_res or {}).get("data") or {}).get("vehicleAnnouncements") or {}
             if ann:
                 lot.extra["announcements"] = ann
                 crit = ann.get("critical_announcements") or []
                 if crit:
                     lot.extra["announcement_flags"] = crit
-                ok = True
-        except Exception as e:
-            log.debug("announcements api failed %s: %s", ln, e)
 
         # 4) condition-report damage detail — needs real crDamages from step 1
         if cr_damages:

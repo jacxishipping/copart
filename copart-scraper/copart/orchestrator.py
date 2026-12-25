@@ -67,8 +67,7 @@ class Orchestrator:
 
         # 1. discover all upcoming sales from the live calendar
         sales = await self.scraper.discover_sales()
-        for s in sales:
-            self.store.upsert_sale(s)
+        self.store.upsert_sales_batch(sales)
 
         yard_filter = {str(y).strip() for y in (yards or []) if str(y).strip()}
         state_filter = {str(st).strip().upper() for st in (states or []) if str(st).strip()}
@@ -102,8 +101,7 @@ class Orchestrator:
                 try:
                     # PHASE 1: fast catalog capture (lot list API only)
                     lots = await self.scraper.lots_for_yard(yn)
-                    for lot in lots:
-                        self.store.upsert_lot(lot)
+                    self.store.upsert_lots_batch(lots)
                     done["yards"] += 1
                     log.info("yard %s captured: %d lots (%d/%d yards)",
                              yn, len(lots), done["yards"], len(target_yards))
@@ -152,6 +150,7 @@ class Orchestrator:
         lock = asyncio.Lock()
         sem = asyncio.Semaphore(max(1, int(self.s.enrich_workers)))
         done = {"i": 0}
+        pending_flush: list[Lot] = []
 
         async def one(r) -> None:
             nonlocal n
@@ -195,18 +194,25 @@ class Orchestrator:
                                 await self.images.download(lot)
                         except Exception as e:
                             log.debug("image dl %s: %s", ln, e)
-                    self.store.upsert_lot(lot)
+                    to_write: list[Lot] = []
                     async with lock:
+                        pending_flush.append(lot)
                         n += 1
                         done["i"] += 1
+                        if len(pending_flush) >= 25:
+                            to_write = pending_flush[:]
+                            pending_flush.clear()
                         if done["i"] % 100 == 0:
                             log.info("enriched %d/%d", done["i"], len(rows))
-                    await asyncio.sleep(
-                        __import__("random").uniform(*self.s.request_delay_s))
+                    if to_write:
+                        self.store.upsert_lots_batch(to_write)
+                    await self.fetcher.wait_jitter()
                 except Exception as e:
                     log.debug("enrich %s failed: %s", ln, e)
 
         await asyncio.gather(*(one(r) for r in rows))
+        if pending_flush:
+            self.store.upsert_lots_batch(pending_flush)
         log.info("enrichment pass done: %d lots", n)
         return n
 
@@ -246,15 +252,18 @@ class Orchestrator:
             async with sem:
                 try:
                     lots = await self.scraper.lots_for_yard(yn, max_lots=500)
+                    new_bids: list[Bid] = []
+                    changed_lots: list[Lot] = []
                     for lot in lots:
                         old = self.store.current_bid(lot.lot_number)
                         if lot.current_bid > old:
-                            self.store.add_bid(Bid(
+                            new_bids.append(Bid(
                                 lot_number=lot.lot_number, ts=lot.scraped_at,
                                 amount=lot.current_bid, bidder_type="incremental"))
-                            # bid fields only: preserves phase-2 enriched columns
-                            self.store.update_bid(lot)
-                            changed += 1
+                            changed_lots.append(lot)
+                    if changed_lots:
+                        self.store.apply_bid_updates_batch(new_bids, changed_lots)
+                        changed += len(changed_lots)
                 except Exception as e:
                     log.warning("incremental yard %s: %s", yn, e)
 
@@ -288,10 +297,14 @@ class Orchestrator:
         await self.browser.start()
         refreshed = 0
         failed = 0
-        try:
-            for ln in clean:
+        to_upsert: list[Lot] = []
+        rsem = asyncio.Semaphore(min(len(clean), max(2, int(self.s.enrich_workers))))
+
+        async def one_refresh(ln: str) -> None:
+            nonlocal refreshed, failed
+            async with rsem:
                 if self._stop.is_set():
-                    break
+                    return
                 try:
                     rows, _ = self.store._query(
                         "SELECT lot_number, sale_id, auction_date, yard, yard_state, title_type,"
@@ -344,13 +357,18 @@ class Orchestrator:
                         except Exception as e:
                             log.debug("image dl %s: %s", ln, e)
                     if lot.detail_enriched:
-                        self.store.upsert_lot(lot)
+                        to_upsert.append(lot)
                         refreshed += 1
                     else:
                         failed += 1
                 except Exception as e:
                     log.warning("refresh lot %s failed: %s", ln, e)
                     failed += 1
+
+        try:
+            await asyncio.gather(*(one_refresh(ln) for ln in clean))
+            if to_upsert:
+                self.store.upsert_lots_batch(to_upsert)
         finally:
             await self.fetcher.stop()
             await self.browser.stop()

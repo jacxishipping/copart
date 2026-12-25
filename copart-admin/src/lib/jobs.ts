@@ -5,10 +5,13 @@ export {
   MAX_REFRESH_LOTS,
   MAX_TARGET_YARDS,
   MAX_TARGET_STATES,
+  MAX_JOB_SHARDS,
   parseRefreshLotNumbers,
   parseYardsFilter,
   parseStatesFilter,
+  splitIntoShards,
 } from "../../shared/jobs.mjs";
+import { MAX_JOB_SHARDS, splitIntoShards } from "../../shared/jobs.mjs";
 
 /**
  * Job names map to scraper subcommands. The worker executes these.
@@ -57,11 +60,16 @@ export async function hasActiveRun(jobName: string) {
 
 export async function enqueue(
   jobName: JobName,
-  opts: { trigger?: string; startedBy?: string | null; config?: unknown } = {}
+  opts: {
+    trigger?: string;
+    startedBy?: string | null;
+    config?: unknown;
+    allowConcurrent?: boolean;
+  } = {}
 ) {
-  // Batch jobs are serialised one-at-a-time per name; on-demand `refresh`
-  // requests may queue independently so API callers don't block each other.
-  if (jobName !== "refresh" && (await hasActiveRun(jobName))) {
+  // Batch jobs are serialised one-at-a-time per name unless explicitly sharded;
+  // on-demand `refresh` requests always queue independently.
+  if (jobName !== "refresh" && !opts.allowConcurrent && (await hasActiveRun(jobName))) {
     throw new Error(`${jobName} is already queued or running.`);
   }
   const job = await prisma.job.upsert({
@@ -84,6 +92,79 @@ export async function enqueue(
   void enqueueBullJob(run.id, jobName);
   void publishEvent("job.queued", { runId: run.id, jobName, trigger: run.trigger });
   return run;
+}
+
+/**
+ * Split a catalog or incremental crawl into N parallel BullMQ yard shards
+ * so multiple concurrent worker slots / containers crawl different yards simultaneously.
+ */
+export async function enqueueSharded(
+  jobName: "catalog" | "incremental",
+  opts: {
+    shards: number;
+    yards?: string[];
+    states?: string[];
+    maxYards?: number;
+    trigger?: string;
+    startedBy?: string | null;
+  }
+) {
+  const shardCount = Math.max(2, Math.min(MAX_JOB_SHARDS, Math.trunc(opts.shards)));
+  let targetYards: string[] = [];
+
+  if (opts.yards && opts.yards.length > 0) {
+    targetYards = [...new Set(opts.yards)];
+  } else {
+    const stateSet = opts.states?.length
+      ? new Set(opts.states.map((s) => s.toUpperCase()))
+      : null;
+    const [sales, lotYards] = await Promise.all([
+      prisma.sale.findMany({
+        select: { yardNumber: true, state: true },
+        where: { yardNumber: { not: null } },
+      }),
+      prisma.lot.groupBy({
+        by: ["yard", "yardState"],
+        where: { yard: { not: null } },
+      }),
+    ]);
+    const yardSet = new Set<string>();
+    for (const s of sales) {
+      if (!s.yardNumber || !/^\d{1,6}$/.test(s.yardNumber.trim())) continue;
+      if (stateSet && !stateSet.has((s.state ?? "").trim().toUpperCase())) continue;
+      yardSet.add(s.yardNumber.trim());
+    }
+    for (const l of lotYards) {
+      if (!l.yard || !/^\d{1,6}$/.test(l.yard.trim())) continue;
+      if (stateSet && !stateSet.has((l.yardState ?? "").trim().toUpperCase())) continue;
+      yardSet.add(l.yard.trim());
+    }
+    targetYards = [...yardSet].sort((a, b) => Number(a) - Number(b));
+  }
+
+  if (opts.maxYards && opts.maxYards > 0) {
+    targetYards = targetYards.slice(0, opts.maxYards);
+  }
+  if (targetYards.length === 0) {
+    throw new Error("No yards found to shard. Run one catalog crawl first or specify yards.");
+  }
+
+  const chunks = splitIntoShards(targetYards, shardCount);
+  const runs = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const run = await enqueue(jobName, {
+      trigger: opts.trigger ?? "manual",
+      startedBy: opts.startedBy ?? null,
+      allowConcurrent: true,
+      config: {
+        yards: chunks[i],
+        shardIndex: i + 1,
+        shardTotal: chunks.length,
+      },
+    });
+    runs.push(run);
+  }
+  return { runs, totalYards: targetYards.length, shards: chunks.length };
 }
 
 export async function cancelRun(id: string, by: string) {

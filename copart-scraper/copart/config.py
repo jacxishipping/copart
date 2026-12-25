@@ -32,7 +32,7 @@ class Settings:
     proxy_server: Optional[str] = None          # http://user:pass@host:port
     proxy_pool: list[str] = field(default_factory=list)
     rotate_proxy_every_n_requests: int = 120
-    request_delay_s: tuple[float, float] = (0.6, 2.4)  # human jitter
+    request_delay_s: tuple[float, float] = (0.3, 1.0)  # adaptive base jitter
     fingerprints: list[dict[str, Any]] = field(default_factory=list)
 
     # --- scraping behaviour ---
@@ -40,10 +40,12 @@ class Settings:
     sale_days_ahead: int = 14
     full_history_days: int = 365
     search_filter: str = ""           # optional text filter for make/model
-    max_lot_workers: int = 4
+    max_lot_workers: int = 8
+    page_size: int = 100              # Copart Solr max page size (2x fewer calls)
+    yard_page_concurrency: int = 3    # concurrent pages fetched within a single yard
     enrich_details: bool = True       # phase-2 lot-page enrichment
     enrich_max_lots: int = 2000       # bound per run (resumable)
-    enrich_workers: int = 6           # concurrent lot-detail fetches
+    enrich_workers: int = 8           # concurrent lot-detail fetches
     image_dl: bool = False            # download images too (big)
     export_json: bool = True
     export_sqlite: bool = True
@@ -82,6 +84,11 @@ class Settings:
                     setattr(s, k, v)
         for d in (s.data_dir, s.state_dir, s.images_dir, s.db_path.parent):
             d.mkdir(parents=True, exist_ok=True)
+        # Allow worker sharding to isolate SQLite files per concurrent subprocess.
+        env_db = os.environ.get("COPART_DB_PATH")
+        if env_db:
+            s.db_path = Path(env_db.strip())
+            s.db_path.parent.mkdir(parents=True, exist_ok=True)
         # A remote endpoint from the environment makes container deploys work
         # without editing config.json.
         env_cdp = os.environ.get("BROWSERLESS_URL") or os.environ.get("CDP_URL")

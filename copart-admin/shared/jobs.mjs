@@ -7,6 +7,26 @@ import { isValidLotNumber } from "./filters.mjs";
 export const MAX_REFRESH_LOTS = 50;
 export const MAX_TARGET_YARDS = 100;
 export const MAX_TARGET_STATES = 60;
+export const MAX_JOB_SHARDS = 16;
+
+/**
+ * Partition an array of yard numbers into balanced round-robin shards for
+ * parallel BullMQ execution across worker concurrency / multiple workers.
+ * @param {string[]} items
+ * @param {number} shards
+ * @returns {string[][]}
+ */
+export function splitIntoShards(items, shards) {
+  const clean = [...new Set(items.map((x) => String(x).trim()).filter(Boolean))];
+  const count = Math.max(1, Math.min(MAX_JOB_SHARDS, Math.trunc(Number(shards) || 1), clean.length || 1));
+  if (clean.length === 0) return [];
+  /** @type {string[][]} */
+  const buckets = Array.from({ length: count }, () => []);
+  for (let i = 0; i < clean.length; i++) {
+    buckets[i % count].push(clean[i]);
+  }
+  return buckets.filter((b) => b.length > 0);
+}
 
 /**
  * Validate and deduplicate numeric yard numbers for targeted crawls.

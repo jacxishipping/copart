@@ -4,6 +4,7 @@ import { requireRole, audit, HttpError } from "@/lib/auth";
 import {
   JOB_DEFS,
   enqueue,
+  enqueueSharded,
   hasActiveRun,
   isJobName,
   parseRefreshLotNumbers,
@@ -91,6 +92,28 @@ export async function POST(req: Request) {
         if (!st.ok) return NextResponse.json({ error: st.error }, { status: 400 });
         cfg.states = st.states;
       }
+    }
+
+    const shardsRaw = Number(body?.shards);
+    const shards =
+      Number.isFinite(shardsRaw) && shardsRaw >= 2
+        ? Math.min(16, Math.trunc(shardsRaw))
+        : 1;
+
+    if (shards >= 2 && (name === "catalog" || name === "incremental")) {
+      const sharded = await enqueueSharded(name, {
+        shards,
+        yards: cfg.yards as string[] | undefined,
+        states: cfg.states as string[] | undefined,
+        maxYards: cfg.maxYards as number | undefined,
+        trigger: "manual",
+        startedBy: p.userId,
+      });
+      await audit(p, "job.start.sharded", name, { ...cfg, shards: sharded.shards, totalYards: sharded.totalYards });
+      return NextResponse.json(
+        { run: sharded.runs[0], runs: sharded.runs, shards: sharded.shards, totalYards: sharded.totalYards },
+        { status: 202 }
+      );
     }
 
     const run = await enqueue(name, {

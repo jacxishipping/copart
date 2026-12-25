@@ -724,6 +724,12 @@ export function buildOpenApiSpec(serverUrl = "") {
                   yards: { type: "array", items: { type: "string" }, maxItems: 100 },
                   states: { type: "array", items: { type: "string" }, maxItems: 60 },
                   lotNumbers: { type: "array", items: { type: "string" }, maxItems: 50 },
+                  shards: {
+                    type: "integer",
+                    minimum: 1,
+                    maximum: 16,
+                    description: "Optional BullMQ parallel yard shards (2-16) for catalog/incremental crawls",
+                  },
                 },
               },
               example: { job: "refresh", lotNumbers: ["77057916"] },

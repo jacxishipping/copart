@@ -3,6 +3,7 @@ import { audit } from "@/lib/auth";
 import {
   JOB_DEFS,
   enqueue,
+  enqueueSharded,
   hasActiveRun,
   isJobName,
   parseRefreshLotNumbers,
@@ -89,6 +90,38 @@ export function POST(req: Request) {
         if (!st.ok) throw new ApiV1Error(400, "INVALID_STATES", st.error);
         cfg.states = st.states;
       }
+    }
+
+    const shardsRaw = Number(body?.shards);
+    const shards =
+      Number.isFinite(shardsRaw) && shardsRaw >= 2
+        ? Math.min(16, Math.trunc(shardsRaw))
+        : 1;
+
+    if (shards >= 2 && (name === "catalog" || name === "incremental")) {
+      const sharded = await enqueueSharded(name, {
+        shards,
+        yards: cfg.yards as string[] | undefined,
+        states: cfg.states as string[] | undefined,
+        maxYards: cfg.maxYards as number | undefined,
+        trigger: "api",
+        startedBy: p.userId,
+      });
+      await audit(
+        { userId: p.userId, email: p.email, role: p.role, sessionId: p.apiKeyId ?? "session" },
+        "api.job.start.sharded",
+        name,
+        { ...cfg, shards: sharded.shards, totalYards: sharded.totalYards }
+      );
+      return {
+        status: 202,
+        data: {
+          sharded: true,
+          shards: sharded.shards,
+          totalYards: sharded.totalYards,
+          runs: sharded.runs.map((r) => ({ ...r, pollUrl: `/api/v1/jobs/${r.id}` })),
+        },
+      };
     }
 
     const run = await enqueue(name, {

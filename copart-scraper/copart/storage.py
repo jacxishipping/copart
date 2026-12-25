@@ -132,25 +132,14 @@ class Store:
         except sqlite3.OperationalError:
             pass
 
-    # ------------------------------------------------------------------
-    def upsert_sale(self, s: Sale) -> None:
-        with self._lock:
-            self._conn.execute(
-                """INSERT INTO sales(sale_id,sale_date,yard_number,yard_name,state,sale_status,inventory_count,scraped_at)
+    _UPSERT_SALE_SQL = """INSERT INTO sales(sale_id,sale_date,yard_number,yard_name,state,sale_status,inventory_count,scraped_at)
                    VALUES(?,?,?,?,?,?,?,?)
                    ON CONFLICT(sale_id) DO UPDATE SET
                      sale_date=excluded.sale_date, yard_name=excluded.yard_name,
                      state=excluded.state, sale_status=excluded.sale_status,
-                     inventory_count=excluded.inventory_count, scraped_at=excluded.scraped_at""",
-                (s.sale_id, s.sale_date, s.yard_number, s.yard_name, s.state,
-                 s.sale_status, s.inventory_count, s.scraped_at),
-            )
-            self._conn.commit()
+                     inventory_count=excluded.inventory_count, scraped_at=excluded.scraped_at"""
 
-    def upsert_lot(self, l: Lot) -> None:
-        with self._lock:
-            self._conn.execute(
-                """INSERT INTO lots(lot_number,sale_id,auction_date,yard,yard_name,yard_state,title_type,damage,odometer,
+    _UPSERT_LOT_SQL = """INSERT INTO lots(lot_number,sale_id,auction_date,yard,yard_name,yard_state,title_type,damage,odometer,
                        year,make,model,trim,body_style,engine,drive,transmission,fuel,color,keys_present,
                        current_bid,buy_now,retail_value,min_bid,special_bid,bid_status,sale_status,
                        image_count,images,vin,lot_url,condition,secondary_damage,title_state,vehicle_type,
@@ -183,23 +172,84 @@ class Store:
                      exterior_color=COALESCE(NULLIF(excluded.exterior_color,''), lots.exterior_color),
                      interior_color=COALESCE(NULLIF(excluded.interior_color,''), lots.interior_color),
                      detail_enriched=MAX(lots.detail_enriched, excluded.detail_enriched),
-                     extra=excluded.extra, scraped_at=excluded.scraped_at""",
-                (
-                    l.lot_number, l.sale_id, l.auction_date, l.yard, l.yard_name,
-                    l.yard_state,
-                    l.title_type, l.damage, l.odometer, l.year, l.make, l.model,
-                    l.trim, l.body_style, l.engine, l.drive, l.transmission,
-                    l.fuel, l.color, l.keys_present, l.current_bid, l.buy_now,
-                    l.retail_value, l.min_bid, l.special_bid, l.bid_status,
-                    l.sale_status, l.image_count, json.dumps(l.images), l.vin,
-                    l.lot_url, l.condition, l.secondary_damage, l.title_state,
-                    l.vehicle_type, l.slug, l.seller, l.cylinders,
-                    l.lot_description, l.exterior_color, l.interior_color,
-                    1 if (l.detail_enriched or l.extra.get("detail_enriched")) else 0,
-                    json.dumps(l.extra), l.scraped_at,
-                ),
-            )
+                     extra=excluded.extra, scraped_at=excluded.scraped_at"""
+
+    @staticmethod
+    def _sale_params(s: Sale) -> tuple:
+        return (
+            s.sale_id, s.sale_date, s.yard_number, s.yard_name, s.state,
+            s.sale_status, s.inventory_count, s.scraped_at,
+        )
+
+    @staticmethod
+    def _lot_params(l: Lot) -> tuple:
+        return (
+            l.lot_number, l.sale_id, l.auction_date, l.yard, l.yard_name,
+            l.yard_state,
+            l.title_type, l.damage, l.odometer, l.year, l.make, l.model,
+            l.trim, l.body_style, l.engine, l.drive, l.transmission,
+            l.fuel, l.color, l.keys_present, l.current_bid, l.buy_now,
+            l.retail_value, l.min_bid, l.special_bid, l.bid_status,
+            l.sale_status, l.image_count, json.dumps(l.images), l.vin,
+            l.lot_url, l.condition, l.secondary_damage, l.title_state,
+            l.vehicle_type, l.slug, l.seller, l.cylinders,
+            l.lot_description, l.exterior_color, l.interior_color,
+            1 if (l.detail_enriched or l.extra.get("detail_enriched")) else 0,
+            json.dumps(l.extra), l.scraped_at,
+        )
+
+    # ------------------------------------------------------------------
+    def upsert_sale(self, s: Sale) -> None:
+        with self._lock:
+            self._conn.execute(self._UPSERT_SALE_SQL, self._sale_params(s))
             self._conn.commit()
+
+    def upsert_sales_batch(self, sales: Iterable[Sale]) -> int:
+        rows = [self._sale_params(s) for s in sales]
+        if not rows:
+            return 0
+        with self._lock:
+            self._conn.executemany(self._UPSERT_SALE_SQL, rows)
+            self._conn.commit()
+        return len(rows)
+
+    def upsert_lot(self, l: Lot) -> None:
+        with self._lock:
+            self._conn.execute(self._UPSERT_LOT_SQL, self._lot_params(l))
+            self._conn.commit()
+
+    def upsert_lots_batch(self, lots: Iterable[Lot]) -> int:
+        rows = [self._lot_params(l) for l in lots]
+        if not rows:
+            return 0
+        with self._lock:
+            self._conn.executemany(self._UPSERT_LOT_SQL, rows)
+            self._conn.commit()
+        return len(rows)
+
+    def apply_bid_updates_batch(self, bids: Iterable[Bid], lots: Iterable[Lot]) -> int:
+        bid_rows = [(b.lot_number, b.ts, b.amount, b.bidder_type, json.dumps(b.raw)) for b in bids]
+        lot_rows = [
+            (l.current_bid, l.buy_now, l.bid_status, l.sale_status, l.scraped_at, l.lot_number)
+            for l in lots
+        ]
+        if not bid_rows and not lot_rows:
+            return 0
+        with self._lock:
+            if bid_rows:
+                self._conn.executemany(
+                    "INSERT OR IGNORE INTO bids(lot_number,ts,amount,bidder_type,raw) VALUES(?,?,?,?,?)",
+                    bid_rows,
+                )
+            if lot_rows:
+                self._conn.executemany(
+                    """UPDATE lots SET current_bid=?, buy_now=?, bid_status=?,
+                           sale_status=?, scraped_at=?
+                       WHERE lot_number=?""",
+                    lot_rows,
+                )
+            self._conn.commit()
+        return len(lot_rows)
 
     def add_bid(self, b: Bid) -> None:
         with self._lock:

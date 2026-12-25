@@ -64,6 +64,7 @@ export default function JobsPage() {
   const [targetYards, setTargetYards] = useState("");
   const [targetStates, setTargetStates] = useState("");
   const [targetMaxYards, setTargetMaxYards] = useState("");
+  const [targetShards, setTargetShards] = useState("");
   const [refreshLots, setRefreshLots] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [openRun, setOpenRun] = useState<string | null>(null);
@@ -117,9 +118,11 @@ export default function JobsPage() {
           .map((s) => s.trim().toUpperCase())
           .filter(Boolean);
         const maxY = Number(targetMaxYards);
+        const shardsN = Number(targetShards);
         if (yards.length) body.yards = yards;
         if (states.length) body.states = states;
         if (Number.isFinite(maxY) && maxY > 0) body.maxYards = Math.trunc(maxY);
+        if (Number.isFinite(shardsN) && shardsN >= 2) body.shards = Math.min(16, Math.trunc(shardsN));
       } else if (job === "refresh") {
         const lotNumbers = refreshLots
           .split(/[\s,]+/)
@@ -138,7 +141,12 @@ export default function JobsPage() {
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error ?? "Failed to queue");
-      show("ok", `Queued ${job}. The worker will pick it up.`);
+      show(
+        "ok",
+        d.shards > 1
+          ? `Queued ${d.shards} parallel BullMQ shards for ${job} (${d.totalYards} yards).`
+          : `Queued ${job}. The worker will pick it up.`
+      );
       if (job === "refresh") setRefreshLots("");
       await load();
     } catch (e) {
@@ -234,6 +242,20 @@ export default function JobsPage() {
                 placeholder="e.g. 5"
                 value={targetMaxYards}
                 onChange={(e) => setTargetMaxYards(e.target.value)}
+                style={{ width: "100%" }}
+              />
+            </div>
+            <div>
+              <label htmlFor="t-shards">Parallel shards (BullMQ)</label>
+              <input
+                id="t-shards"
+                className="input mono"
+                type="number"
+                min={1}
+                max={16}
+                placeholder="1 (or 2-16)"
+                value={targetShards}
+                onChange={(e) => setTargetShards(e.target.value)}
                 style={{ width: "100%" }}
               />
             </div>

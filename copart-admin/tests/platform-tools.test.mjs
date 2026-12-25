@@ -24,6 +24,7 @@ import {
   pingRedis,
   publishEvent,
 } from "../shared/redis.mjs";
+import { splitIntoShards } from "../shared/jobs.mjs";
 
 test("R2 SigV4 produces deterministic AWS4-HMAC-SHA256 Authorization header", () => {
   const payloadHash = sha256Hex("copart-image-bytes");
@@ -135,4 +136,13 @@ test("Redis helper degrades gracefully when REDIS_URL is unset", async () => {
   } finally {
     if (prev !== undefined) process.env.REDIS_URL = prev;
   }
+});
+
+test("splitIntoShards distributes yards evenly across parallel BullMQ shards", () => {
+  const shards = splitIntoShards(["1", "2", "3", "4", "5", "6", "7", "2"], 3);
+  assert.equal(shards.length, 3);
+  assert.deepEqual(shards[0], ["1", "4", "7"]);
+  assert.deepEqual(shards[1], ["2", "5"]);
+  assert.deepEqual(shards[2], ["3", "6"]);
+  assert.deepEqual(splitIntoShards([], 4), []);
 });

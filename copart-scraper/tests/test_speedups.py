@@ -1,0 +1,153 @@
+import asyncio
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from copart.config import Settings
+from copart.fetcher import AdaptiveThrottle
+from copart.models import Bid, Lot, Sale
+from copart.scraper import CopartScraper
+from copart.storage import Store
+
+
+class FakeFetcher:
+    def __init__(self, delay_s: float = 0.0):
+        self.delay_s = delay_s
+        self.calls: list[tuple[str, str, dict | None]] = []
+
+    async def wait_jitter(self):
+        return None
+
+    async def page_post(self, url: str, body: dict, referer=None):
+        self.calls.append(("POST", url, body))
+        if self.delay_s:
+            await asyncio.sleep(self.delay_s)
+        if "vehicle-finder-search-results" in url:
+            page = int(body.get("page", 0))
+            size = int(body.get("size", 100))
+            total = 250
+            start = page * size
+            count = max(0, min(size, total - start))
+            content = [
+                {
+                    "lotNumberStr": str(70000000 + start + i),
+                    "ynumb": "855",
+                    "yn": "CA - LOS ANGELES",
+                    "locState": "CA",
+                    "mkn": "TOYOTA",
+                    "lm": "CAMRY",
+                    "lcy": 2022,
+                    "dynamicLotDetails": {"currentBid": 1000 + i},
+                }
+                for i in range(count)
+            ]
+            return {"data": {"results": {"totalElements": total, "content": content}}}
+        if "lot-images" in url:
+            return {
+                "data": {
+                    "imagesList": {
+                        "IMAGE": [{"fullUrl": "https://cs.copart.com/a.jpg", "thumbnailUrl": "https://cs.copart.com/t.jpg"}]
+                    }
+                }
+            }
+        return {}
+
+    async def api_json(self, url: str, referer=None):
+        self.calls.append(("GET", url, None))
+        if self.delay_s:
+            await asyncio.sleep(self.delay_s)
+        if "lotdetails/solr/" in url:
+            return {
+                "data": {
+                    "lotDetails": {
+                        "mkn": "HONDA",
+                        "lm": "CIVIC",
+                        "lcy": 2023,
+                        "dynamicLotDetails": {"currentBid": 4500},
+                    }
+                }
+            }
+        if "vehicleAnnouncements" in url:
+            return {"data": {"vehicleAnnouncements": {"critical_announcements": ["ONE OWNER"]}}}
+        return {}
+
+
+class TestScraperSpeedups(unittest.TestCase):
+    def test_adaptive_throttle_backs_off_and_recovers(self):
+        th = AdaptiveThrottle((0.3, 0.9))
+        self.assertEqual(th.scale, 1.0)
+        th.on_throttle()
+        self.assertGreaterEqual(th.scale, 2.0)
+        high = th.scale
+        for _ in range(15):
+            th.on_success()
+        self.assertLess(th.scale, high)
+
+    def test_lots_for_yard_uses_page_size_100_and_parallel_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Settings(db_path=Path(tmp) / "test.db", page_size=100, yard_page_concurrency=3)
+            store = Store(s.db_path)
+            try:
+                f = FakeFetcher(delay_s=0.02)
+                scraper = CopartScraper(f, store, s)
+                lots = asyncio.run(scraper.lots_for_yard("855"))
+                self.assertEqual(len(lots), 250)
+                search_calls = [c for c in f.calls if "vehicle-finder-search-results" in c[1]]
+                self.assertEqual(len(search_calls), 3)
+                for _, _, body in search_calls:
+                    self.assertEqual(body["size"], 100)
+            finally:
+                store.close()
+
+    def test_lot_detail_fetches_three_endpoints_concurrently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Settings(db_path=Path(tmp) / "test.db")
+            store = Store(s.db_path)
+            try:
+                f = FakeFetcher(delay_s=0.08)
+                scraper = CopartScraper(f, store, s)
+                t0 = time.perf_counter()
+                lot = asyncio.run(scraper.lot_detail(Lot(lot_number="77057916")))
+                elapsed = time.perf_counter() - t0
+                # Sequential would take >= 0.24s; parallel finishes near ~0.08s
+                self.assertLess(elapsed, 0.20)
+                self.assertTrue(lot.detail_enriched)
+                self.assertEqual(lot.make, "HONDA")
+                self.assertEqual(lot.image_count, 1)
+                self.assertEqual(lot.extra.get("announcement_flags"), ["ONE OWNER"])
+            finally:
+                store.close()
+
+    def test_store_batch_upserts_and_bid_updates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "batch.db")
+            try:
+                sales = [
+                    Sale(
+                        sale_id=f"s{i}",
+                        sale_date="2026-12-25",
+                        yard_number=str(i),
+                        yard_name=f"Yard {i}",
+                        state="CA",
+                    )
+                    for i in range(10)
+                ]
+                self.assertEqual(store.upsert_sales_batch(sales), 10)
+                lots = [Lot(lot_number=str(70000000 + i), make="FORD", current_bid=500.0) for i in range(50)]
+                self.assertEqual(store.upsert_lots_batch(lots), 50)
+                self.assertEqual(store.lot_count(), 50)
+
+                updated = Lot(lot_number="70000000", make="FORD", current_bid=1250.0)
+                bid = Bid(lot_number="70000000", ts="2026-12-25T00:00:00Z", amount=1250.0)
+                self.assertEqual(store.apply_bid_updates_batch([bid], [updated]), 1)
+                self.assertEqual(store.current_bid("70000000"), 1250.0)
+            finally:
+                store.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
