@@ -1,0 +1,32 @@
+# Render Blueprint for the Copart REST API & Admin Panel
+# Docs: https://render.com/docs/blueprint-spec
+
+services:
+  - type: web
+    name: copart-api
+    runtime: node
+    region: oregon
+    plan: free
+    rootDir: copart-admin
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: node scripts/render-start.mjs
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22.14.0"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: copart-db
+          property: connectionString
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: API_CORS_ORIGIN
+        value: "*"
+
+databases:
+  - name: copart-db
+    region: oregon
+    plan: free
+    postgresMajorVersion: "16"
+    databaseName: copart
+    user: copart
