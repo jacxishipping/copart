@@ -6,9 +6,10 @@ services:
     name: copart-api
     runtime: node
     region: oregon
-    plan: free
+    plan: 0.5c-512mb
     rootDir: copart-admin
     buildCommand: npm ci --include=dev && npm run build
+    preDeployCommand: npx prisma db push --skip-generate
     startCommand: node scripts/render-start.mjs
     healthCheckPath: /api/v1/health
     envVars:
@@ -26,7 +27,7 @@ services:
 databases:
   - name: copart-db
     region: oregon
-    plan: free
+    plan: 0.1c-256mb
     postgresMajorVersion: "16"
     databaseName: copart
     user: copart
