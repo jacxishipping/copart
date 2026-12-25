@@ -57,10 +57,14 @@ async function flush(db, send, userId, alerts, out) {
     let ok = false;
     let err;
     for (const h of hooks) {
+      if (Array.isArray(h.events) && h.events.length > 0 && !h.events.includes(a.kind)) {
+        continue;
+      }
       const r = await send(
-        { kind: h.kind, url: h.url, chatId: h.chatId },
+        { kind: h.kind, url: h.url, chatId: h.chatId, secret: h.secret ?? null },
         a.title,
-        a.body ?? ""
+        a.body ?? "",
+        { event: a.kind, data: { alertId: a.id, subject: a.subject } }
       );
       if (r.ok) {
         ok = true;

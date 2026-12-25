@@ -6,6 +6,8 @@
  * apart from fetch so the worker can import it without Next's runtime.
  */
 
+import { createHmac } from "node:crypto";
+
 /** @typedef {"discord"|"slack"|"telegram"|"generic"} WebhookKind */
 
 /** @type {WebhookKind[]} */
@@ -16,12 +18,40 @@ export const WEBHOOK_KINDS = [
   "generic",
 ];
 
+/** @typedef {"watch_target"|"search_match"|"lot_refreshed"} WebhookEvent */
+
+/** @type {WebhookEvent[]} */
+export const WEBHOOK_EVENTS = [
+  "watch_target",
+  "search_match",
+  "lot_refreshed",
+];
+
 /** @param {unknown} v @returns {v is WebhookKind} */
 export function isWebhookKind(v) {
   return typeof v === "string" && WEBHOOK_KINDS.includes(v);
 }
 
-/** @typedef {{kind: WebhookKind, url: string, chatId?: string | null}} Delivery */
+/** @param {unknown} v @returns {v is WebhookEvent} */
+export function isWebhookEvent(v) {
+  return typeof v === "string" && WEBHOOK_EVENTS.includes(v);
+}
+
+/**
+ * Deterministic HMAC-SHA256 signature over `${timestamp}.${rawBody}`.
+ * @param {string} secret
+ * @param {string} timestamp
+ * @param {string} rawBody
+ * @returns {string}
+ */
+export function signWebhookPayload(secret, timestamp, rawBody) {
+  const hex = createHmac("sha256", secret)
+    .update(`${timestamp}.${rawBody}`)
+    .digest("hex");
+  return `sha256=${hex}`;
+}
+
+/** @typedef {{kind: WebhookKind, url: string, chatId?: string | null, secret?: string | null}} Delivery */
 /** @typedef {{ok: boolean, status?: number, error?: string}} DeliveryResult */
 
 /** Only http(s) is accepted: a webhook is an outbound POST, not a file read. */
@@ -69,9 +99,10 @@ const TIMEOUT_MS = 8000;
  * @param {Delivery} d
  * @param {string} title
  * @param {string} body
+ * @param {{ event?: string, timestamp?: string, data?: unknown }} [opts]
  * @returns {unknown}
  */
-function payload(d, title, body) {
+function payload(d, title, body, opts = {}) {
   const text = body ? `${title}\n${body}` : title;
   switch (d.kind) {
     case "discord":
@@ -85,32 +116,51 @@ function payload(d, title, body) {
         disable_web_page_preview: true,
       };
     default:
-      return { title, body };
+      return {
+        event: opts.event ?? "alert",
+        timestamp: opts.timestamp ?? new Date().toISOString(),
+        title,
+        body,
+        ...(opts.data !== undefined ? { data: opts.data } : {}),
+      };
   }
 }
 
-/** Post one alert. Never throws: the caller records the failure on the Alert. */
 /**
  * Post one alert. Never throws: the caller records the failure on the Alert.
  * @param {Delivery} d
  * @param {string} title
  * @param {string} body
+ * @param {{ event?: string, data?: unknown }} [opts]
  * @returns {Promise<DeliveryResult>}
  */
-export async function deliver(d, title, body) {
+export async function deliver(d, title, body, opts = {}) {
   if (!isSafeWebhookUrl(d.url)) {
     return { ok: false, error: "Webhook URL is not an allowed http(s) address" };
   }
   if (d.kind === "telegram" && !d.chatId) {
     return { ok: false, error: "Telegram needs a chat id" };
   }
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const rawBody = JSON.stringify(
+    payload(d, title, body, { ...opts, timestamp: new Date().toISOString() })
+  );
+  /** @type {Record<string, string>} */
+  const headers = { "content-type": "application/json" };
+  if (d.kind === "generic") {
+    headers["X-Copart-Event"] = opts.event ?? "alert";
+    headers["X-Copart-Timestamp"] = timestamp;
+    if (d.secret) {
+      headers["X-Copart-Signature"] = signWebhookPayload(d.secret, timestamp, rawBody);
+    }
+  }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
     const r = await fetch(d.url, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload(d, title, body)),
+      headers,
+      body: rawBody,
       signal: ctl.signal,
     });
     if (!r.ok) {

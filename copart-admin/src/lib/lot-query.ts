@@ -12,6 +12,7 @@ export {
   FACET_FIELDS,
   RANGE_FILTERS,
   MAX_VALUES_PER_FACET,
+  isValidLotNumber,
   isIsoDay,
   numRange,
   yearRange,

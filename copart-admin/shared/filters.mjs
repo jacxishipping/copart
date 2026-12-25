@@ -10,6 +10,8 @@
 export const SORTABLE = new Set([
   "auctionDate",
   "currentBid",
+  "buyNow",
+  "minBid",
   "retailValue",
   "odometer",
   "odometerMiles",
@@ -24,12 +26,19 @@ export const SORTABLE = new Set([
 
 export const PAGE_MAX = 200;
 
+/** Strict numeric lot number check: Copart lot numbers are 5-12 ASCII digits. */
+export function isValidLotNumber(v) {
+  return typeof v === "string" && /^\d{5,12}$/.test(v.trim());
+}
+
 /**
  * Filter field names shared by the server query builder and the client catalog.
  * Field names come from this map, never from the query string.
  */
 export const FACET_FIELDS = {
   make: "make",
+  model: "model",
+  trim: "trim",
   damage: "damage",
   state: "yardState",
   fuel: "fuel",
@@ -38,6 +47,14 @@ export const FACET_FIELDS = {
   titleState: "titleState",
   titleType: "titleType",
   keys: "keysPresent",
+  bodyStyle: "bodyStyle",
+  condition: "condition",
+  color: "color",
+  yard: "yard",
+  saleId: "saleId",
+  vehicleType: "vehicleType",
+  seller: "seller",
+  transmission: "transmission",
 };
 
 /** Filters compared numerically or by prefix rather than by exact value. */
@@ -50,6 +67,8 @@ export const RANGE_FILTERS = [
   "bidMax",
   "buyNowMin",
   "buyNowMax",
+  "retailMin",
+  "retailMax",
   "dateFrom",
   "dateTo",
 ];
@@ -152,6 +171,15 @@ export function buildLotWhere(q) {
 
   if (q.get("enriched") === "1") where.detailEnriched = 1;
 
+  const vin = (q.get("vin") ?? "").trim().replace(/\*+$/, "");
+  if (vin) {
+    where.vin = { startsWith: vin, mode: /** @type {const} */ ("insensitive") };
+  }
+
+  if (q.get("hasImages") === "1") {
+    where.imageCount = { gt: 0 };
+  }
+
   const miles = numRange(q.get("milesMin"), q.get("milesMax"));
   if (miles) where.odometerMiles = miles;
 
@@ -163,7 +191,12 @@ export function buildLotWhere(q) {
   if (buyNow) {
     where.buyNow =
       buyNow.gte !== undefined && buyNow.gte > 0 ? buyNow : { ...buyNow, gt: 0 };
+  } else if (q.get("hasBuyNow") === "1") {
+    where.buyNow = { gt: 0 };
   }
+
+  const retail = numRange(q.get("retailMin"), q.get("retailMax"));
+  if (retail) where.retailValue = retail;
 
   const year = yearRange(q.get("yearMin"), q.get("yearMax"));
   if (year) where.year = year;

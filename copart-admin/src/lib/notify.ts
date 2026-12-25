@@ -4,16 +4,21 @@
  */
 export {
   WEBHOOK_KINDS,
+  WEBHOOK_EVENTS,
   isWebhookKind,
+  isWebhookEvent,
   isSafeWebhookUrl,
+  signWebhookPayload,
   deliver,
   maskUrl,
 } from "../../shared/notify.mjs";
 
 export type WebhookKind = "discord" | "slack" | "telegram" | "generic";
+export type WebhookEvent = "watch_target" | "search_match" | "lot_refreshed";
 export type Delivery = {
   kind: WebhookKind;
   url: string;
   chatId?: string | null;
+  secret?: string | null;
 };
 export type DeliveryResult = { ok: boolean; status?: number; error?: string };
