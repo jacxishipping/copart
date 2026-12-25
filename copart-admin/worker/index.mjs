@@ -136,8 +136,19 @@ async function readSettings() {
   return out;
 }
 
+function normalizeProxyLine(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  if (/^[a-z0-9+.-]+:\/\//i.test(s)) return s;
+  const parts = s.split(":");
+  if (parts.length === 4 && /^\d{1,5}$/.test(parts[1])) {
+    return `http://${encodeURIComponent(parts[2])}:${encodeURIComponent(parts[3])}@${parts[0]}:${parts[1]}`;
+  }
+  return s;
+}
+
 /** Build a config.json for this run by overlaying DB settings on the base file. */
-function writeRunConfig(scraperDir, settings, runId = "default") {
+function writeRunConfig(scraperDir, settings, runId = "default", shardIndex = 0) {
   const basePath = path.join(scraperDir, "config.json");
   let base = {};
   try {
@@ -148,16 +159,28 @@ function writeRunConfig(scraperDir, settings, runId = "default") {
   }
 
   if (typeof settings.proxyUrl === "string") {
-    base.proxy_server = settings.proxyUrl.trim() || null;
+    base.proxy_server = normalizeProxyLine(settings.proxyUrl) || null;
   }
-  if (typeof settings.proxyPool === "string") {
-    const list = settings.proxyPool
+  let poolList = [];
+  if (typeof settings.proxyPool === "string" && settings.proxyPool.trim()) {
+    poolList = settings.proxyPool
       .split(/[\r\n,]+/)
-      .map((s) => s.trim())
+      .map(normalizeProxyLine)
       .filter(Boolean);
-    base.proxy_pool = list;
-  } else if (Array.isArray(settings.proxyPool)) {
-    base.proxy_pool = settings.proxyPool.map((s) => String(s).trim()).filter(Boolean);
+  } else if (Array.isArray(settings.proxyPool) && settings.proxyPool.length) {
+    poolList = settings.proxyPool.map(normalizeProxyLine).filter(Boolean);
+  } else if (process.env.PROXY_POOL) {
+    poolList = process.env.PROXY_POOL
+      .split(/[\r\n,]+/)
+      .map(normalizeProxyLine)
+      .filter(Boolean);
+  }
+  if (poolList.length > 0) {
+    // Offset pool per shard so concurrent BullMQ shards start on different proxy IPs.
+    const offset = shardIndex > 1 ? (shardIndex - 1) % poolList.length : 0;
+    base.proxy_pool = [...poolList.slice(offset), ...poolList.slice(0, offset)];
+  } else if (typeof settings.proxyPool === "string" || Array.isArray(settings.proxyPool)) {
+    base.proxy_pool = [];
   }
   const dMin = Number(settings.requestDelayMin);
   const dMax = Number(settings.requestDelayMax);
@@ -218,7 +241,8 @@ async function runOne(run) {
   let settings = {};
   try {
     settings = await readSettings();
-    configPath = writeRunConfig(scraperDir, settings, run.id);
+    const shardIdx = Number(run.config?.shardIndex ?? 0);
+    configPath = writeRunConfig(scraperDir, settings, run.id, shardIdx);
   } catch (e) {
     console.error(`[${ts()}] could not build run config:`, e.message);
   }
@@ -742,6 +766,8 @@ async function main() {
   console.log(`  redis/bull  : ${getRedisUrl() ? "enabled (BullMQ + Pub/Sub)" : "disabled (Postgres polling)"}`);
   const meiliCfg = getMeiliConfig();
   console.log(`  meilisearch : ${meiliCfg ? `enabled (index=${meiliCfg.index})` : "disabled (Postgres pg_trgm)"}`);
+  const envProxyCount = (process.env.PROXY_POOL ?? "").split(/[\r\n,]+/).filter((s) => s.trim()).length;
+  console.log(`  proxy pool  : ${envProxyCount ? `${envProxyCount} proxies from PROXY_POOL env` : "(from DB settings / direct)"}`);
   console.log(`  poll        : ${POLL_MS}ms`);
   console.log(`  scheduler   : cron evaluator active (UTC)`);
 

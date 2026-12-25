@@ -6,10 +6,27 @@ const BLOCKED_HOSTS = new Set([
   "0.0.0.0",
 ]);
 
+/**
+ * Normalize common proxy formats:
+ * - Standard URL: `http://user:pass@host:port`, `socks5://host:port`
+ * - Webshare / colon format: `host:port:user:pass` -> `http://user:pass@host:port`
+ */
+export function normalizeProxyInput(raw: string): string {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return "";
+  if (/^[a-z0-9+.-]+:\/\//i.test(trimmed)) return trimmed;
+  const parts = trimmed.split(":");
+  if (parts.length === 4 && /^\d{1,5}$/.test(parts[1])) {
+    const [host, port, user, pass] = parts;
+    return `http://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}`;
+  }
+  return trimmed;
+}
+
 export function validateProxyUrl(
   raw: string
 ): { ok: true; url: string; parsed: URL } | { ok: false; error: string } {
-  const trimmed = String(raw ?? "").trim();
+  const trimmed = normalizeProxyInput(raw);
   if (!trimmed) {
     return { ok: false, error: "Proxy URL is empty." };
   }
@@ -19,7 +36,7 @@ export function validateProxyUrl(
   } catch {
     return {
       ok: false,
-      error: "Invalid proxy URL. Expected http://user:pass@host:port or socks5://host:port.",
+      error: "Invalid proxy URL. Expected http://user:pass@host:port, socks5://host:port, or host:port:user:pass.",
     };
   }
   if (!ALLOWED_PROXY_PROTOCOLS.has(parsed.protocol)) {
