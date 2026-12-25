@@ -102,6 +102,11 @@ async def _run_incremental(
 async def _run_enrich(s: Settings, max_lots: int, loop: bool):
     orch = _build(s)
     await orch.browser.start()
+    if not await orch.verify_access():
+        await orch.fetcher.stop()
+        await orch.browser.stop()
+        raise RuntimeError("cannot reach copart.com before enrichment")
+    orch.solver.reset_budget()
     total = 0
     while True:
         try:

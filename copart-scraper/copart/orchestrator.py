@@ -404,6 +404,8 @@ class Orchestrator:
             }
 
         await self.browser.start()
+        if hasattr(self.fetcher, "html"):
+            await self.verify_access()
         refreshed = 0
         failed = 0
         to_upsert: list[Lot] = []

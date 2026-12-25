@@ -125,14 +125,22 @@ class Fetcher:
     # ------------------------------------------------------------------
     async def _ensure_site_page(self, referer: Optional[str] = None):
         """Make sure the current page is on the Copart origin so in-page
-        fetch() is same-origin (about:blank fetch = guaranteed CORS fail)."""
-        page = await self._get_page()
-        url = page.url or ""
-        target = referer or f"{BASE}/"
-        if not url.startswith(f"{BASE}/"):
-            await page.goto(target, wait_until="domcontentloaded")
-            await self.solver.wait_out(page)
-        return page
+        fetch() is same-origin (about:blank fetch = guaranteed CORS fail).
+
+        Guarded by _page_lock so concurrent workers (e.g. 8 enrich workers x 3
+        parallel lot_detail calls) never race multiple page.goto() navigations
+        on the same tab and abort each other.
+        """
+        async with self._page_lock:
+            if self._page is None or self._page.is_closed():
+                self._page = await self.browser.new_page()
+            page = self._page
+            url = page.url or ""
+            if not url.startswith(f"{BASE}/"):
+                target = referer or f"{BASE}/"
+                await page.goto(target, wait_until="domcontentloaded")
+                await self.solver.wait_out(page)
+            return page
 
     # ------------------------------------------------------------------
     async def api_json(self, url: str, referer: Optional[str] = None) -> Any:
@@ -188,7 +196,8 @@ class Fetcher:
                     continue
             except Exception as e:
                 last_err = e
-                log.warning("api attempt=%d %s err=%s", attempt + 1, url, type(e).__name__)
+                detail = str(e).splitlines()[0][:140]
+                log.warning("api attempt=%d %s err=%s (%s)", attempt + 1, url, type(e).__name__, detail)
                 await asyncio.sleep(2 + attempt * 2)
         raise RuntimeError(f"api fetch failed: {url}: {last_err}")
 
@@ -249,6 +258,7 @@ class Fetcher:
                     continue
             except Exception as e:
                 last_err = e
-                log.warning("post attempt=%d %s err=%s", attempt + 1, url, type(e).__name__)
+                detail = str(e).splitlines()[0][:140]
+                log.warning("post attempt=%d %s err=%s (%s)", attempt + 1, url, type(e).__name__, detail)
                 await asyncio.sleep(2 + attempt * 2)
         raise RuntimeError(f"page_post failed: {url}: {last_err}")
