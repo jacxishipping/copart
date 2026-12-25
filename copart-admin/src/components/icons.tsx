@@ -119,6 +119,22 @@ export const IconInbox = (p: P) => (
   </Svg>
 );
 
+export const IconKey = (p: P) => (
+  <Svg {...p}>
+    <circle cx="8" cy="15" r="4" />
+    <path d="m11 12 8.5-8.5" />
+    <path d="M16 7l2.5 2.5" />
+    <path d="M18.5 4.5 21 7" />
+  </Svg>
+);
+
+export const IconBook = (p: P) => (
+  <Svg {...p}>
+    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+  </Svg>
+);
+
 export const IconExternal = (p: P) => (
   <Svg {...p}>
     <path d="M14 4h6v6" />

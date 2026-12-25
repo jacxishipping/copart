@@ -14,13 +14,15 @@ import {
   IconStar,
   IconBell,
   IconUsers,
+  IconKey,
+  IconBook,
 } from "@/components/icons";
 import { useRouter } from "next/navigation";
 
 export type NavItem = {
   href: string;
   label: string;
-  icon: "gauge" | "grid" | "play" | "users" | "list" | "star" | "bell" | "sliders";
+  icon: "gauge" | "grid" | "play" | "users" | "list" | "star" | "bell" | "sliders" | "key" | "book";
 };
 
 const ICONS = {
@@ -32,6 +34,8 @@ const ICONS = {
   star: IconStar,
   bell: IconBell,
   sliders: IconSliders,
+  key: IconKey,
+  book: IconBook,
 };
 
 export function Sidebar({
