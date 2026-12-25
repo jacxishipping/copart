@@ -36,8 +36,14 @@ const JOBS = [
   {
     name: "enrich",
     label: "Detail enrichment",
-    desc: "Fetch images, damage panels, and announcements per lot.",
+    desc: "Fetch images, damage panels, and announcements per lot (Postgres-backed & shardable).",
     impact: "heavy",
+  },
+  {
+    name: "sniper",
+    label: "Auction sniper & sold tracker",
+    desc: "Poll lots auctioning within [-3h, +90m] + watched lots for bid ticks, soldPrice, and auto-R2 archive.",
+    impact: "light",
   },
 ];
 
@@ -108,6 +114,10 @@ export default function JobsPage() {
     setBusy(job);
     try {
       const body: Record<string, unknown> = { job };
+      if (job === "catalog" || job === "incremental" || job === "enrich") {
+        const shardsN = Number(targetShards);
+        if (Number.isFinite(shardsN) && shardsN >= 2) body.shards = Math.min(16, Math.trunc(shardsN));
+      }
       if (job === "catalog" || job === "incremental") {
         const yards = targetYards
           .split(/[\s,]+/)
@@ -118,11 +128,9 @@ export default function JobsPage() {
           .map((s) => s.trim().toUpperCase())
           .filter(Boolean);
         const maxY = Number(targetMaxYards);
-        const shardsN = Number(targetShards);
         if (yards.length) body.yards = yards;
         if (states.length) body.states = states;
         if (Number.isFinite(maxY) && maxY > 0) body.maxYards = Math.trunc(maxY);
-        if (Number.isFinite(shardsN) && shardsN >= 2) body.shards = Math.min(16, Math.trunc(shardsN));
       } else if (job === "refresh") {
         const lotNumbers = refreshLots
           .split(/[\s,]+/)

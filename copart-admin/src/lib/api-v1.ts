@@ -96,8 +96,10 @@ export const LOT_SUMMARY_SELECT = {
   yardState: true,
   titleType: true,
   titleState: true,
+  source: true,
   imageCount: true,
   images: true,
+  extra: true,
   vin: true,
   lotUrl: true,
   detailEnriched: true,
@@ -106,9 +108,21 @@ export const LOT_SUMMARY_SELECT = {
 
 export function serializeLotSummary(row: Record<string, unknown>) {
   const images = Array.isArray(row.images) ? row.images : [];
+  const extra =
+    row.extra && typeof row.extra === "object" && !Array.isArray(row.extra)
+      ? (row.extra as Record<string, unknown>)
+      : {};
+  const archivedImages = Array.isArray(extra.archived_images)
+    ? extra.archived_images.filter((u): u is string => typeof u === "string")
+    : [];
+  const { extra: _omitExtra, ...rest } = row;
   return {
-    ...row,
-    thumbnailUrl: typeof images[0] === "string" ? images[0] : null,
+    ...rest,
+    source: typeof row.source === "string" ? row.source : "copart",
+    thumbnailUrl:
+      archivedImages[0] ?? (typeof images[0] === "string" ? images[0] : null),
+    archivedThumbnailUrl: archivedImages[0] ?? null,
+    archivedImages,
     images,
     detailEnriched: Boolean(row.detailEnriched),
   };
@@ -127,14 +141,22 @@ export function serializeLotDetail(
       ? (lot.extra as Record<string, unknown>)
       : {};
   const images = Array.isArray(lot.images) ? lot.images : [];
+  const archivedImages = Array.isArray(extra.archived_images)
+    ? extra.archived_images.filter((u): u is string => typeof u === "string")
+    : [];
 
   return {
     ...lot,
+    source: typeof lot.source === "string" ? lot.source : "copart",
     detailEnriched: Boolean(lot.detailEnriched),
-    thumbnailUrl: typeof images[0] === "string" ? images[0] : null,
+    thumbnailUrl:
+      archivedImages[0] ?? (typeof images[0] === "string" ? images[0] : null),
+    archivedThumbnailUrl: archivedImages[0] ?? null,
+    archivedImages,
     images,
     media: {
       images,
+      archived: archivedImages,
       thumbs: Array.isArray(extra.image_thumbs) ? extra.image_thumbs : [],
       hires: Array.isArray(extra.image_hires) ? extra.image_hires : [],
       types: Array.isArray(extra.image_types) ? extra.image_types : [],

@@ -36,6 +36,7 @@ export function isValidLotNumber(v) {
  * Field names come from this map, never from the query string.
  */
 export const FACET_FIELDS = {
+  source: "source",
   make: "make",
   model: "model",
   trim: "trim",

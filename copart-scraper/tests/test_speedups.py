@@ -176,6 +176,30 @@ class TestScraperSpeedups(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_enrich_pass_works_from_postgres_file_when_sqlite_empty(self):
+        import os
+        from copart.orchestrator import Orchestrator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            enrich_file = Path(tmp) / "enrich_lots.txt"
+            enrich_file.write_text("77057916\n77057917\n", encoding="utf-8")
+            s = Settings(db_path=Path(tmp) / "empty.db", enrich_workers=2)
+            orch = Orchestrator(s)
+            orch.fetcher = FakeFetcher()
+            orch.scraper = CopartScraper(orch.fetcher, orch.store, s)
+            prev = os.environ.get("COPART_ENRICH_LOTS_FILE")
+            os.environ["COPART_ENRICH_LOTS_FILE"] = str(enrich_file)
+            try:
+                count = asyncio.run(orch._enrich_pass(max_lots=10))
+                self.assertEqual(count, 2)
+                self.assertEqual(orch.store.lot_count(), 2)
+            finally:
+                if prev is None:
+                    os.environ.pop("COPART_ENRICH_LOTS_FILE", None)
+                else:
+                    os.environ["COPART_ENRICH_LOTS_FILE"] = prev
+                orch.store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { sha256Hex, signS3PutRequest } from "../src/lib/r2-sigv4.ts";
 import {
   MCP_PROTOCOL_VERSION,
@@ -17,6 +18,9 @@ import {
   recordRateLimitMetric,
   renderPrometheusMetrics,
 } from "../src/lib/telemetry.ts";
+import { analyzeLotHeuristic } from "../src/lib/ai-analyzer.ts";
+import { normalizeExternalLot } from "../src/lib/auction-normalizer.ts";
+import { PLAN_TIERS, verifyStripeWebhookSignature } from "../src/lib/billing.ts";
 import {
   cacheGetOrSet,
   checkMonthlyQuotaRedis,
@@ -64,13 +68,13 @@ test("R2 SigV4 produces deterministic AWS4-HMAC-SHA256 Authorization header", ()
   assert.equal(req1.headers["x-amz-content-sha256"], payloadHash);
 });
 
-test("MCP tool catalog defines 9 valid tools with scopes and JSON schemas", () => {
+test("MCP tool catalog defines 10 valid tools with scopes and JSON schemas", () => {
   assert.equal(MCP_SERVER_INFO.name, "copart-api");
   assert.equal(MCP_PROTOCOL_VERSION, "2024-11-05");
-  assert.equal(MCP_TOOLS.length, 9);
+  assert.equal(MCP_TOOLS.length, 10);
 
   const pub = listMcpToolsPublic();
-  assert.equal(pub.length, 9);
+  assert.equal(pub.length, 10);
   for (const t of pub) {
     assert.ok(t.name.length > 0);
     assert.ok(t.description.length > 10);
@@ -152,4 +156,83 @@ test("buildJobArgv passes skip-existing flags only for catalog runs", () => {
   assert.ok(buildJobArgv("catalog", { skipExisting: false })?.includes("--no-skip-existing"));
   assert.equal(buildJobArgv("incremental", { skipExisting: true })?.includes("--skip-existing"), false);
   assert.equal(buildJobArgv("enrich", { maxLots: 500 })?.includes("--skip-existing"), false);
+  assert.deepEqual(buildJobArgv("sniper", { maxLots: 100 }), ["-m", "copart", "enrich", "--max-lots", "100"]);
+});
+
+test("AI damage analyzer scores undervalued clean runners as BUY and parts-only burn as PASS", () => {
+  const good = analyzeLotHeuristic(
+    {
+      lotNumber: "77057916",
+      year: "2023",
+      make: "TOYOTA",
+      model: "CAMRY",
+      damage: "MINOR DENT/SCRATCHES",
+      condition: "Run and Drive",
+      titleType: "Clean Title",
+      keysPresent: "YES",
+      currentBid: 8000,
+      retailValue: 26000,
+    },
+    { shipping: 500 }
+  );
+  assert.equal(good.verdict, "BUY");
+  assert.ok(good.costSummary.maxSafeBid && good.costSummary.maxSafeBid > 8000);
+
+  const bad = analyzeLotHeuristic({
+    lotNumber: "77057917",
+    damage: "BURN",
+    titleType: "NON-REPAIRABLE",
+    currentBid: 9000,
+    retailValue: 15000,
+  });
+  assert.equal(bad.verdict, "PASS");
+  assert.ok(bad.riskFlags.some((f) => f.code === "NON_REPAIRABLE_TITLE"));
+});
+
+test("IAAI external normalizer maps IAAI fields into unified Lot schema", () => {
+  const norm = normalizeExternalLot("iaai", {
+    stockNumber: "41234567",
+    year: 2022,
+    make: "toyota",
+    model: "rav4",
+    primaryDamage: "Front End",
+    acv: "$24,500",
+    currentBid: 6200,
+    branchName: "IAA Los Angeles",
+    branchState: "ca",
+    runAndDrive: true,
+    hasKeys: true,
+    mileage: "42,100 mi",
+    vin: "2t3p1rfv0nw123456",
+  });
+  assert.ok(norm);
+  assert.equal(norm.lotNumber, "iaai-41234567");
+  assert.equal(norm.source, "iaai");
+  assert.equal(norm.make, "TOYOTA");
+  assert.equal(norm.yardState, "CA");
+  assert.equal(norm.retailValue, 24500);
+  assert.equal(norm.odometerMiles, 42100);
+  assert.equal(norm.condition, "Run and Drive");
+  assert.equal(norm.keysPresent, "YES");
+});
+
+test("Stripe billing webhook HMAC verifier accepts valid signatures and rejects tampered/expired payloads", () => {
+  assert.equal(PLAN_TIERS.pro.rateLimitPerMin, 300);
+  const secret = "whsec_test_secret_12345";
+  const body = JSON.stringify({ id: "evt_1", type: "checkout.session.completed" });
+  const ts = 1700000000;
+  const sig = createHmac("sha256", secret).update(`${ts}.${body}`, "utf8").digest("hex");
+
+  assert.equal(
+    verifyStripeWebhookSignature(body, `t=${ts},v1=${sig}`, secret, { nowSec: ts + 10 }).ok,
+    true
+  );
+  assert.equal(
+    verifyStripeWebhookSignature(body + " ", `t=${ts},v1=${sig}`, secret, { nowSec: ts + 10 }).ok,
+    false
+  );
+  assert.equal(
+    verifyStripeWebhookSignature(body, `t=${ts},v1=${sig}`, secret, { nowSec: ts + 600 }).ok,
+    false
+  );
 });

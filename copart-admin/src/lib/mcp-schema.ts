@@ -171,6 +171,22 @@ export const MCP_TOOLS: McpToolDef[] = [
       required: ["lotNumbers"],
     },
   },
+  {
+    name: "analyze_lot",
+    description:
+      "Underwrite a Copart vehicle: estimate repair cost range (low/mid/high), flag risks (salvage, airbags, flood, missing keys), calculate max safe bid, and return a BUY/CONSIDER/PASS verdict (uses Gemini Vision when configured).",
+    requiredScope: "read",
+    inputSchema: {
+      type: "object",
+      properties: {
+        lotNumber: { type: "string", description: "Numeric Copart lot number (6-12 digits)." },
+        bid: { type: "number", description: "Optional target bid override in USD." },
+        shipping: { type: "number", description: "Optional transport cost in USD." },
+        targetMarginPct: { type: "number", description: "Target profit margin % (default 25)." },
+      },
+      required: ["lotNumber"],
+    },
+  },
 ];
 
 export function listMcpToolsPublic() {

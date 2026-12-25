@@ -50,6 +50,7 @@ export function buildMeiliFilters(q: URLSearchParams): string[] | null {
   }
   const filters: string[] = [];
   const strMap: Array<[string, string]> = [
+    ["source", "source"],
     ["make", "make"],
     ["model", "model"],
     ["state", "yardState"],

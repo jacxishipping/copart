@@ -42,6 +42,12 @@ export const JOB_DEFS = {
     cmd: ["lot"],
     timeoutMin: 15,
   },
+  sniper: {
+    label: "Auction sniper & sold tracker",
+    description: "Poll lots auctioning within [-3h, +90m] for live bid ticks, soldPrice, and auto-R2 archiving.",
+    cmd: ["enrich", "--max-lots", "150"],
+    timeoutMin: 30,
+  },
 } as const;
 
 export type JobName = keyof typeof JOB_DEFS;
@@ -99,18 +105,53 @@ export async function enqueue(
  * so multiple concurrent worker slots / containers crawl different yards simultaneously.
  */
 export async function enqueueSharded(
-  jobName: "catalog" | "incremental",
+  jobName: "catalog" | "incremental" | "enrich",
   opts: {
     shards: number;
     yards?: string[];
     states?: string[];
     maxYards?: number;
+    maxLots?: number;
     skipExisting?: boolean;
     trigger?: string;
     startedBy?: string | null;
   }
 ) {
   const shardCount = Math.max(2, Math.min(MAX_JOB_SHARDS, Math.trunc(opts.shards)));
+
+  if (jobName === "enrich") {
+    const budget = Math.min(50_000, Math.max(shardCount, Math.trunc(opts.maxLots ?? 2000)));
+    const unenriched = await prisma.lot.findMany({
+      where: { detailEnriched: 0 },
+      orderBy: [{ auctionDate: "asc" }, { scrapedAt: "desc" }],
+      take: budget,
+      select: { lotNumber: true },
+    });
+    if (unenriched.length === 0) {
+      throw new Error("No un-enriched lots remaining in Postgres.");
+    }
+    const chunks = splitIntoShards(
+      unenriched.map((r) => r.lotNumber),
+      shardCount
+    );
+    const runs = [];
+    for (let i = 0; i < chunks.length; i++) {
+      const run = await enqueue("enrich", {
+        trigger: opts.trigger ?? "manual",
+        startedBy: opts.startedBy ?? null,
+        allowConcurrent: true,
+        config: {
+          lotNumbers: chunks[i],
+          maxLots: chunks[i].length,
+          shardIndex: i + 1,
+          shardTotal: chunks.length,
+        },
+      });
+      runs.push(run);
+    }
+    return { runs, totalYards: unenriched.length, shards: chunks.length };
+  }
+
   let targetYards: string[] = [];
 
   if (opts.yards && opts.yards.length > 0) {

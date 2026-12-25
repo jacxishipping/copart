@@ -101,12 +101,13 @@ export function POST(req: Request) {
         ? Math.min(16, Math.trunc(shardsRaw))
         : 1;
 
-    if (shards >= 2 && (name === "catalog" || name === "incremental")) {
+    if (shards >= 2 && (name === "catalog" || name === "incremental" || name === "enrich")) {
       const sharded = await enqueueSharded(name, {
         shards,
         yards: cfg.yards as string[] | undefined,
         states: cfg.states as string[] | undefined,
         maxYards: cfg.maxYards as number | undefined,
+        maxLots: cfg.maxLots as number | undefined,
         skipExisting: cfg.skipExisting as boolean | undefined,
         trigger: "api",
         startedBy: p.userId,

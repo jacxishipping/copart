@@ -70,6 +70,7 @@ export async function ensureMeiliIndexSettings(cfg = getMeiliConfig()) {
           "bodyStyle",
         ],
         filterableAttributes: [
+          "source",
           "make",
           "model",
           "year",
@@ -102,6 +103,7 @@ export async function ensureMeiliIndexSettings(cfg = getMeiliConfig()) {
 
 const MEILI_LOT_SELECT = {
   lotNumber: true,
+  source: true,
   year: true,
   make: true,
   model: true,
@@ -128,6 +130,7 @@ const MEILI_LOT_SELECT = {
 export function lotRowToMeiliDoc(row) {
   return {
     lotNumber: row.lotNumber,
+    source: row.source || "copart",
     year: row.year ?? null,
     make: row.make ?? null,
     model: row.model ?? null,

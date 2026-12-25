@@ -718,7 +718,7 @@ export function buildOpenApiSpec(serverUrl = "") {
                 type: "object",
                 required: ["job"],
                 properties: {
-                  job: { type: "string", enum: ["catalog", "incremental", "enrich", "refresh"] },
+                  job: { type: "string", enum: ["catalog", "incremental", "enrich", "refresh", "sniper"] },
                   maxLots: { type: "integer" },
                   maxYards: { type: "integer" },
                   yards: { type: "array", items: { type: "string" }, maxItems: 100 },
@@ -871,6 +871,112 @@ export function buildOpenApiSpec(serverUrl = "") {
         responses: {
           "202": { description: "Reindex started in background" },
           "503": { description: "Meilisearch not configured" },
+        },
+      },
+    },
+    "/api/v1/search/suggest": {
+      get: {
+        tags: ["Catalog"],
+        summary: "Instant typo-tolerant search autocomplete and dynamic facet counts",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "q", in: "query", description: "Search query text", schema: { type: "string" }, example: "toyta camry" },
+          { name: "limit", in: "query", description: "Max suggested lots (1-25)", schema: { type: "integer", default: 10 } },
+        ],
+        responses: { "200": { description: "Suggested lots + facet counts (Meilisearch or Postgres)" } },
+      },
+    },
+    "/api/v1/lots/{lotNumber}/analyze": {
+      post: {
+        tags: ["Lots"],
+        summary: "AI & heuristic damage, repair-cost, risk-flag, and Buy/Consider/Pass analysis",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          { name: "lotNumber", in: "path", required: true, description: "6-12 digit lot number", schema: { type: "string" }, example: "77057916" },
+        ],
+        requestBody: {
+          required: false,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  bid: { type: "number" },
+                  shipping: { type: "number" },
+                  targetMarginPct: { type: "number" },
+                  useVision: { type: "boolean" },
+                },
+              },
+              example: { shipping: 650, targetMarginPct: 25 },
+            },
+          },
+        },
+        responses: { "200": { description: "Repair range, risk flags, maxSafeBid, and BUY/CONSIDER/PASS verdict" }, "404": { description: "Lot not found" } },
+      },
+    },
+    "/api/v1/ingest/lots": {
+      post: {
+        tags: ["Catalog"],
+        summary: "Normalize and ingest multi-auction lots (Copart or IAAI) into Postgres and Meilisearch",
+        security: AUTH_REQUIRED,
+        "x-scope": "write",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["source", "lots"],
+                properties: {
+                  source: { type: "string", enum: ["copart", "iaai"] },
+                  lots: { type: "array", items: { type: "object" }, maxItems: 500 },
+                },
+              },
+              example: {
+                source: "iaai",
+                lots: [{ stockNumber: "41234567", year: 2022, make: "TOYOTA", model: "CAMRY", primaryDamage: "Front End", acv: 22500, currentBid: 6400 }],
+              },
+            },
+          },
+        },
+        responses: { "202": { description: "Normalized lots upserted and indexed" } },
+      },
+    },
+    "/api/v1/billing/plans": {
+      get: {
+        tags: ["Billing"],
+        summary: "List API subscription plans, quotas, rate limits, and caller usage",
+        responses: { "200": { description: "Plan catalog and optional caller usage summary" } },
+      },
+    },
+    "/api/v1/billing/checkout": {
+      post: {
+        tags: ["Billing"],
+        summary: "Create a Stripe Checkout Session to upgrade API plan tier",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["plan"],
+                properties: {
+                  plan: { type: "string", enum: ["pro", "business", "enterprise"] },
+                  successUrl: { type: "string" },
+                  cancelUrl: { type: "string" },
+                },
+              },
+              example: { plan: "pro" },
+            },
+          },
+        },
+        responses: {
+          "201": { description: "Stripe checkoutUrl returned" },
+          "503": { description: "Stripe not configured" },
         },
       },
     },

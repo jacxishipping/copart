@@ -89,6 +89,7 @@ export const JOB_TIMEOUT_MIN = {
   incremental: 90,
   enrich: 600,
   refresh: 15,
+  sniper: 30,
 };
 
 /**
@@ -173,6 +174,13 @@ export function buildJobArgv(jobName, cfg = {}) {
       const parsed = parseRefreshLotNumbers(cfg?.lotNumbers);
       if (!parsed.ok) return null;
       return ["-m", "copart", "lot", ...parsed.lotNumbers];
+    }
+    case "sniper": {
+      // Sniper resolves upcoming/closing auction lots from Postgres in the worker
+      // and passes them via COPART_ENRICH_LOTS_FILE to `copart enrich --max-lots`.
+      const ml = Number(cfg?.maxLots ?? 150);
+      const bounded = Number.isFinite(ml) && ml > 0 ? Math.min(500, Math.trunc(ml)) : 150;
+      return ["-m", "copart", "enrich", "--max-lots", String(bounded)];
     }
     default:
       return null;

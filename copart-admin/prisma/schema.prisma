@@ -14,11 +14,14 @@ datasource db {
 }
 
 model User {
-  id            String        @id @default(cuid())
-  email         String        @unique
-  passwordHash  String
-  role          String        @default("viewer") // admin | operator | viewer
-  createdAt     DateTime      @default(now())
+  id                   String        @id @default(cuid())
+  email                String        @unique
+  passwordHash         String
+  role                 String        @default("viewer") // admin | operator | viewer
+  plan                 String        @default("free")   // free | pro | business | enterprise
+  stripeCustomerId     String?
+  stripeSubscriptionId String?
+  createdAt            DateTime      @default(now())
   lastLoginAt   DateTime?
   sessions      Session[]
   auditLogs     AuditLog[]
@@ -49,6 +52,7 @@ model Session {
 
 model Sale {
   id             String    @id // sale_id
+  source         String    @default("copart") // copart | iaai
   saleDate       String?
   yardNumber     String?
   yardName       String?
@@ -59,10 +63,12 @@ model Sale {
   lots           Lot[]
 
   @@index([saleDate])
+  @@index([source])
 }
 
 model Lot {
   lotNumber       String    @id
+  source          String    @default("copart") // copart | iaai
   saleId          String?
   auctionDate     String?
   yard            String?
@@ -128,6 +134,7 @@ model Lot {
   @@index([drive])
   @@index([titleState])
   @@index([odometerMiles])
+  @@index([source])
   @@index([vin])
   @@index([make, model])
   @@index([yard])

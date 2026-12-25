@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/db";
 import { audit } from "@/lib/auth";
 import { ApiV1Error, corsPreflight, withApiV1 } from "@/lib/api-v1";
+import { archiveLotIfNeeded } from "../../../../../shared/r2.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -117,6 +118,9 @@ export function POST(req: Request) {
         targetPrice,
       },
     });
+
+    // Automatically preserve photos in Cloudflare R2 for watched lots (non-blocking).
+    void archiveLotIfNeeded(prisma, lotNumber, 12).catch(() => {});
 
     await audit(
       { userId: p.userId, email: p.email, role: p.role, sessionId: p.apiKeyId ?? "session" },

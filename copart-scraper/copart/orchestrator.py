@@ -196,21 +196,59 @@ class Orchestrator:
     async def _enrich_pass(self, max_lots: int = 2000) -> int:
         """Enrich stored lots with the real detail APIs (bounded, resumable).
 
-        Each lot needs 3-4 requests. Concurrency is bounded by
-        enrich_workers so the site never sees a burst.
+        Supports Postgres-exported target lot lists via COPART_ENRICH_LOTS_FILE
+        so standalone enrichment works even on ephemeral container disks where
+        local SQLite starts empty.
         """
-        rows, _ = self.store._query(
-            "SELECT lot_number, sale_id, auction_date, yard, yard_state, title_type,"
-            " damage, odometer, year, make, model, trim, body_style, engine, drive,"
-            " transmission, fuel, color, keys_present, current_bid, buy_now,"
-            " retail_value, min_bid, special_bid, bid_status, sale_status,"
-            " image_count, images, vin, lot_url, extra,"
-            " condition, secondary_damage, title_state, vehicle_type, slug,"
-            " seller, cylinders, lot_description, exterior_color, interior_color"
-            " FROM lots WHERE COALESCE(detail_enriched,0)=0 LIMIT ?",
-            (max_lots,),
-        )
-        log.info("enrichment pass: %d lots queued", len(rows))
+        ext_file = (os.environ.get("COPART_ENRICH_LOTS_FILE") or "").strip()
+        target_lns: list[str] = []
+        if ext_file and Path(ext_file).exists():
+            try:
+                seen_ext: set[str] = set()
+                with Path(ext_file).open("r", encoding="utf-8") as f:
+                    for raw in f:
+                        s_ln = raw.strip()
+                        if s_ln.isdigit() and 5 <= len(s_ln) <= 12 and s_ln not in seen_ext:
+                            seen_ext.add(s_ln)
+                            target_lns.append(s_ln)
+                            if len(target_lns) >= max_lots:
+                                break
+            except Exception as e:
+                log.warning("could not read COPART_ENRICH_LOTS_FILE %s: %s", ext_file, e)
+
+        sqlite_rows: dict[str, tuple] = {}
+        if target_lns:
+            # Hydrate any existing local rows for those Postgres-queued lot numbers.
+            for idx in range(0, len(target_lns), 500):
+                chunk = target_lns[idx : idx + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                part, _ = self.store._query(
+                    "SELECT lot_number, sale_id, auction_date, yard, yard_state, title_type,"
+                    " damage, odometer, year, make, model, trim, body_style, engine, drive,"
+                    " transmission, fuel, color, keys_present, current_bid, buy_now,"
+                    " retail_value, min_bid, special_bid, bid_status, sale_status,"
+                    " image_count, images, vin, lot_url, extra,"
+                    " condition, secondary_damage, title_state, vehicle_type, slug,"
+                    " seller, cylinders, lot_description, exterior_color, interior_color"
+                    f" FROM lots WHERE lot_number IN ({placeholders})",
+                    tuple(chunk),
+                )
+                for row in part:
+                    sqlite_rows[str(row[0])] = row
+            rows = [sqlite_rows.get(ln) or (ln,) for ln in target_lns]
+        else:
+            rows, _ = self.store._query(
+                "SELECT lot_number, sale_id, auction_date, yard, yard_state, title_type,"
+                " damage, odometer, year, make, model, trim, body_style, engine, drive,"
+                " transmission, fuel, color, keys_present, current_bid, buy_now,"
+                " retail_value, min_bid, special_bid, bid_status, sale_status,"
+                " image_count, images, vin, lot_url, extra,"
+                " condition, secondary_damage, title_state, vehicle_type, slug,"
+                " seller, cylinders, lot_description, exterior_color, interior_color"
+                " FROM lots WHERE COALESCE(detail_enriched,0)=0 LIMIT ?",
+                (max_lots,),
+            )
+        log.info("enrichment pass: %d lots queued (source=%s)", len(rows), "postgres-file" if target_lns else "sqlite")
         if not rows:
             return 0
 
@@ -222,39 +260,42 @@ class Orchestrator:
 
         async def one(r) -> None:
             nonlocal n
-            ln = r[0]
+            ln = str(r[0])
             async with sem:
                 if self._stop.is_set():
                     return
                 try:
-                    lot = Lot(
-                        lot_number=ln, sale_id=r[1] or "",
-                        auction_date=r[2] or "", yard=r[3] or "",
-                        yard_state=r[4] or "", title_type=r[5] or "",
-                        damage=r[6] or "", odometer=r[7] or "",
-                        year=r[8] or "", make=r[9] or "", model=r[10] or "",
-                        trim=r[11] or "", body_style=r[12] or "",
-                        engine=r[13] or "", drive=r[14] or "",
-                        transmission=r[15] or "", fuel=r[16] or "",
-                        color=r[17] or "", keys_present=r[18] or "",
-                        current_bid=float(r[19] or 0), buy_now=float(r[20] or 0),
-                        retail_value=float(r[21] or 0),
-                        min_bid=float(r[22] or 0),
-                        special_bid=float(r[23] or 0),
-                        bid_status=r[24] or "", sale_status=r[25] or "",
-                        image_count=int(r[26] or 0),
-                        images=json.loads(r[27] or "[]"), vin=r[28] or "",
-                        lot_url=r[29] or f"{BASE}/lot/{ln}",
-                        extra=json.loads(r[30] or "{}"),
-                        condition=r[31] or "",
-                        secondary_damage=r[32] or "",
-                        title_state=r[33] or "",
-                        vehicle_type=r[34] or "", slug=r[35] or "",
-                        seller=r[36] or "", cylinders=r[37] or "",
-                        lot_description=r[38] or "",
-                        exterior_color=r[39] or "",
-                        interior_color=r[40] or "",
-                    )
+                    if len(r) > 1:
+                        lot = Lot(
+                            lot_number=ln, sale_id=r[1] or "",
+                            auction_date=r[2] or "", yard=r[3] or "",
+                            yard_state=r[4] or "", title_type=r[5] or "",
+                            damage=r[6] or "", odometer=r[7] or "",
+                            year=r[8] or "", make=r[9] or "", model=r[10] or "",
+                            trim=r[11] or "", body_style=r[12] or "",
+                            engine=r[13] or "", drive=r[14] or "",
+                            transmission=r[15] or "", fuel=r[16] or "",
+                            color=r[17] or "", keys_present=r[18] or "",
+                            current_bid=float(r[19] or 0), buy_now=float(r[20] or 0),
+                            retail_value=float(r[21] or 0),
+                            min_bid=float(r[22] or 0),
+                            special_bid=float(r[23] or 0),
+                            bid_status=r[24] or "", sale_status=r[25] or "",
+                            image_count=int(r[26] or 0),
+                            images=json.loads(r[27] or "[]"), vin=r[28] or "",
+                            lot_url=r[29] or f"{BASE}/lot/{ln}",
+                            extra=json.loads(r[30] or "{}"),
+                            condition=r[31] or "",
+                            secondary_damage=r[32] or "",
+                            title_state=r[33] or "",
+                            vehicle_type=r[34] or "", slug=r[35] or "",
+                            seller=r[36] or "", cylinders=r[37] or "",
+                            lot_description=r[38] or "",
+                            exterior_color=r[39] or "",
+                            interior_color=r[40] or "",
+                        )
+                    else:
+                        lot = Lot(lot_number=ln, lot_url=f"{BASE}/lot/{ln}")
                     lot = await self.scraper.lot_detail(lot)
                     if self.s.image_dl and lot.images:
                         try:

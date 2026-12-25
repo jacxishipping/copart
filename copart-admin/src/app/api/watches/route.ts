@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireRole, HttpError, audit } from "@/lib/auth";
+import { archiveLotIfNeeded } from "../../../../shared/r2.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -102,6 +103,7 @@ export async function POST(req: Request) {
         targetPrice,
       },
     });
+    void archiveLotIfNeeded(prisma, lotNumber, 12).catch(() => {});
     await audit(p, "watch.add", lotNumber);
     return NextResponse.json({ watch }, { status: 201 });
   } catch (e) {

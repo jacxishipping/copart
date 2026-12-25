@@ -7,6 +7,7 @@ import { computeYearBand, validateVinParam } from "./v1-validators";
 import { decodeVinWithCache } from "./vin-decoder";
 import { enqueue, parseRefreshLotNumbers } from "./jobs";
 import { estimateCopartCost } from "../../shared/copart-fees.mjs";
+import { analyzeLotWithAi } from "./ai-analyzer";
 import { findMcpTool } from "./mcp-schema";
 
 function quantile(sorted: number[], p: number): number | null {
@@ -337,6 +338,46 @@ export async function executeMcpTool(
         lotNumbers: parsed.lotNumbers,
         message: "Live refresh queued on Copart worker.",
       };
+    }
+
+    case "analyze_lot": {
+      const lotNumber = String(args.lotNumber ?? "").trim();
+      if (!isValidLotNumber(lotNumber)) {
+        throw new McpExecutionError(-32602, "lotNumber must be 6-12 digits.");
+      }
+      const lot = await prisma.lot.findUnique({ where: { lotNumber } });
+      if (!lot) throw new McpExecutionError(-32004, `Lot ${lotNumber} not found.`);
+      return analyzeLotWithAi(
+        {
+          lotNumber: lot.lotNumber,
+          year: lot.year,
+          make: lot.make,
+          model: lot.model,
+          trim: lot.trim,
+          damage: lot.damage,
+          secondaryDamage: lot.secondaryDamage,
+          condition: lot.condition,
+          titleType: lot.titleType,
+          odometerMiles: lot.odometerMiles,
+          keysPresent: lot.keysPresent,
+          currentBid: lot.currentBid,
+          buyNow: lot.buyNow,
+          retailValue: lot.retailValue,
+          images: Array.isArray(lot.images)
+            ? lot.images.filter((u): u is string => typeof u === "string")
+            : [],
+          extra:
+            lot.extra && typeof lot.extra === "object" && !Array.isArray(lot.extra)
+              ? (lot.extra as Record<string, unknown>)
+              : null,
+        },
+        {
+          bid: typeof args.bid === "number" ? args.bid : undefined,
+          shipping: typeof args.shipping === "number" ? args.shipping : undefined,
+          targetMarginPct:
+            typeof args.targetMarginPct === "number" ? args.targetMarginPct : undefined,
+        }
+      );
     }
 
     default:

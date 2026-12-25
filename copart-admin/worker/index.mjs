@@ -29,6 +29,7 @@ import {
   getMeiliConfig,
   syncLotsToMeilisearch,
 } from "../shared/meilisearch.mjs";
+import { archiveLotIfNeeded } from "../shared/r2.mjs";
 
 const prisma = new PrismaClient();
 
@@ -296,6 +297,77 @@ async function runOne(run) {
     }
   }
 
+  let enrichLotsFile = null;
+  /** @type {Map<string, { currentBid: number | null; soldPrice: number | null }>} */
+  const sniperBefore = new Map();
+
+  if (jobName === "enrich") {
+    try {
+      const explicit = Array.isArray(run.config?.lotNumbers)
+        ? run.config.lotNumbers.map((x) => String(x).trim()).filter(Boolean)
+        : [];
+      let targetLns = explicit;
+      if (!targetLns.length) {
+        const cap = Math.min(
+          50_000,
+          Math.max(50, Number(run.config?.maxLots ?? settings.enrichMaxLots ?? 2000) || 2000)
+        );
+        const rows = await prisma.lot.findMany({
+          where: { detailEnriched: 0 },
+          orderBy: [{ auctionDate: "asc" }, { scrapedAt: "desc" }],
+          take: cap,
+          select: { lotNumber: true },
+        });
+        targetLns = rows.map((r) => r.lotNumber);
+      }
+      if (targetLns.length > 0) {
+        enrichLotsFile = path.join(os.tmpdir(), `copart-enrich-${run.id}.txt`);
+        writeFileSync(enrichLotsFile, targetLns.join("\n") + "\n", "utf8");
+        console.log(`[${ts()}] run ${run.id}: exported ${targetLns.length} un-enriched lots from Postgres`);
+      }
+    } catch (e) {
+      console.warn(`[${ts()}] enrich lots export skipped:`, e.message);
+    }
+  } else if (jobName === "sniper") {
+    try {
+      const cap = Math.min(500, Math.max(10, Number(run.config?.maxLots ?? 150) || 150));
+      const now = Date.now();
+      const fromIso = new Date(now - 3 * 3600_000).toISOString().slice(0, 16);
+      const toIso = new Date(now + 90 * 60_000).toISOString().slice(0, 16);
+      const [windowLots, watchedLots] = await Promise.all([
+        prisma.lot.findMany({
+          where: {
+            soldPrice: null,
+            auctionDate: { gte: fromIso, lte: toIso },
+          },
+          orderBy: { auctionDate: "asc" },
+          take: cap,
+          select: { lotNumber: true, currentBid: true, soldPrice: true },
+        }),
+        prisma.watch.findMany({
+          take: 50,
+          select: {
+            lot: { select: { lotNumber: true, currentBid: true, soldPrice: true } },
+          },
+        }),
+      ]);
+      const targetLns = [];
+      for (const r of [...windowLots, ...watchedLots.map((w) => w.lot)]) {
+        if (!r || !r.lotNumber || sniperBefore.has(r.lotNumber)) continue;
+        sniperBefore.set(r.lotNumber, { currentBid: r.currentBid, soldPrice: r.soldPrice });
+        targetLns.push(r.lotNumber);
+        if (targetLns.length >= cap) break;
+      }
+      if (targetLns.length > 0) {
+        enrichLotsFile = path.join(os.tmpdir(), `copart-sniper-${run.id}.txt`);
+        writeFileSync(enrichLotsFile, targetLns.join("\n") + "\n", "utf8");
+        console.log(`[${ts()}] run ${run.id}: sniper targeting ${targetLns.length} auction/watched lots`);
+      }
+    } catch (e) {
+      console.warn(`[${ts()}] sniper target export failed:`, e.message);
+    }
+  }
+
   // A URL saved in Settings outranks the container env var: the whole point of
   // the field is to change browser endpoint without redeploying. Blank falls
   // back to the env var so an empty save does not disable scraping.
@@ -307,6 +379,7 @@ async function runOne(run) {
       savedBrowserless || BROWSERLESS || process.env.BROWSERLESS_URL || "",
     ...(shardDbPath ? { COPART_DB_PATH: shardDbPath } : {}),
     ...(knownLotsFile ? { COPART_KNOWN_LOTS_FILE: knownLotsFile } : {}),
+    ...(enrichLotsFile ? { COPART_ENRICH_LOTS_FILE: enrichLotsFile } : {}),
     PYTHONUNBUFFERED: "1",
   };
 
@@ -367,7 +440,7 @@ async function runOne(run) {
   // multi-hour run each sync would take longer than the interval between them
   // and they would pile up. A watermark keeps each sync proportional to the new
   // rows while still re-upserting a boundary overlap (the import is idempotent).
-  const syncEveryMs = Number(process.env.SYNC_EVERY_MS ?? 5 * 60_000);
+  const syncEveryMs = Number(process.env.SYNC_EVERY_MS ?? 45_000);
   let syncWatermark = null;
   const partialSync = syncEveryMs > 0
     ? setInterval(() => {
@@ -377,7 +450,13 @@ async function runOne(run) {
           .then((ok) => {
             // Only advance on success, so a failed sync is retried over a wider
             // window instead of silently dropping a slice of rows.
-            if (ok) syncWatermark = new Date(Date.now() - 5 * 60_000).toISOString();
+            if (ok) {
+              const prevMark = syncWatermark || run.startedAt?.toISOString() || null;
+              syncWatermark = new Date(Date.now() - 2 * 60_000).toISOString();
+              if (getMeiliConfig() && prevMark) {
+                void syncLotsToMeilisearch(prisma, { since: prevMark }).catch(() => {});
+              }
+            }
           })
           .catch((e) => {
             appendLog(run.id, `\n${ts()} periodic sync failed: ${e.message}\n`, buffer);
@@ -400,6 +479,13 @@ async function runOne(run) {
   if (knownLotsFile) {
     try {
       rmSync(knownLotsFile, { force: true });
+    } catch {
+      /* best-effort cleanup */
+    }
+  }
+  if (enrichLotsFile) {
+    try {
+      rmSync(enrichLotsFile, { force: true });
     } catch {
       /* best-effort cleanup */
     }
@@ -444,6 +530,72 @@ async function runOne(run) {
       jobName,
       ...parseProgress(buffer.text),
     });
+
+    // Post-sync sniper analysis: record bid ticks, detect newly sold lots,
+    // emit real-time SSE events, and auto-archive sold lot photos to R2.
+    if (sniperBefore.size > 0) {
+      try {
+        const watchedIds = [...sniperBefore.keys()];
+        const afterRows = await prisma.lot.findMany({
+          where: { lotNumber: { in: watchedIds } },
+          select: {
+            lotNumber: true,
+            year: true,
+            make: true,
+            model: true,
+            currentBid: true,
+            saleStatus: true,
+            soldPrice: true,
+            extra: true,
+          },
+        });
+        let bidUpdates = 0;
+        let newlySold = 0;
+        for (const after of afterRows) {
+          const prev = sniperBefore.get(after.lotNumber);
+          if (!prev) continue;
+          const newBid = after.currentBid ?? 0;
+          const oldBid = prev.currentBid ?? 0;
+          if (newBid > oldBid && newBid > 0) {
+            bidUpdates++;
+            void publishEvent("bid.updated", {
+              lotNumber: after.lotNumber,
+              year: after.year,
+              make: after.make,
+              model: after.model,
+              previousBid: oldBid,
+              currentBid: newBid,
+            });
+          }
+          const extra = after.extra && typeof after.extra === "object" ? after.extra : {};
+          const isSold = Boolean(extra.lot_sold) || /sold/i.test(after.saleStatus ?? "");
+          if (isSold && prev.soldPrice === null && after.soldPrice === null && newBid > 0) {
+            newlySold++;
+            const soldAt = new Date();
+            await prisma.lot.update({
+              where: { lotNumber: after.lotNumber },
+              data: { soldPrice: newBid, soldAt },
+            });
+            void publishEvent("lot.sold", {
+              lotNumber: after.lotNumber,
+              year: after.year,
+              make: after.make,
+              model: after.model,
+              soldPrice: newBid,
+              soldAt: soldAt.toISOString(),
+            });
+            void archiveLotIfNeeded(prisma, after.lotNumber, 12).catch(() => {});
+          }
+        }
+        appendLog(
+          run.id,
+          `\n${ts()} sniper: ${bidUpdates} bid updates, ${newlySold} newly sold lots captured\n`,
+          buffer
+        );
+      } catch (e) {
+        appendLog(run.id, `\n${ts()} sniper post-pass failed: ${e.message}\n`, buffer);
+      }
+    }
 
     // Alerts evaluate against the data that was just synced. A failure here
     // must not mark a successful scrape as failed: the catalog is updated and
