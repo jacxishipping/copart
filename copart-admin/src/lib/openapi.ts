@@ -76,6 +76,33 @@ export function buildOpenApiSpec(serverUrl = "") {
         responses: { "200": { description: "Healthy" }, "503": { description: "Database unavailable" } },
       },
     },
+    "/api/v1/health/browserless": {
+      post: {
+        tags: ["System"],
+        summary: "Test CDP connectivity to Browserless",
+        description: "Performs a real CDP handshake against the supplied URL, saved Settings browserlessUrl, or BROWSERLESS_URL env var and returns Chromium version and latency (tokens are always redacted).",
+        security: AUTH_REQUIRED,
+        "x-scope": "jobs",
+        requestBody: {
+          required: false,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  url: { type: "string", description: "Optional override ws(s):// or http(s):// CDP URL to test before saving" },
+                },
+              },
+              example: { url: "wss://chrome.browserless.io?token=YOUR_TOKEN" },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Connected (or unconfigured status)" },
+          "502": { description: "Browserless endpoint unreachable or rejected handshake" },
+        },
+      },
+    },
 
     "/api/v1/lots": {
       get: {

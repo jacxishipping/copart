@@ -55,6 +55,15 @@ export default function SettingsClient({
   const [loading, setLoading] = useState(true);
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingJob, setSavingJob] = useState<string | null>(null);
+  const [checkingBrowserless, setCheckingBrowserless] = useState(false);
+  const [browserlessCheck, setBrowserlessCheck] = useState<{
+    ok: boolean;
+    configured: boolean;
+    endpoint?: string;
+    latencyMs?: number;
+    browserVersion?: string;
+    error?: string;
+  } | null>(null);
   const { toast, show } = useToast();
 
   const load = useCallback(async () => {
@@ -132,6 +141,31 @@ export default function SettingsClient({
       show("err", e instanceof Error ? e.message : "error");
     } finally {
       setSavingSettings(false);
+    }
+  }
+
+  async function testBrowserless() {
+    setCheckingBrowserless(true);
+    setBrowserlessCheck(null);
+    try {
+      const r = await fetch("/api/settings/browserless-check", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ url: vals.browserlessUrl ?? "" }),
+      });
+      const j = await r.json();
+      setBrowserlessCheck(j);
+      if (j.ok) {
+        show("ok", `Browserless connected (${j.browserVersion ?? "Chromium"}, ${j.latencyMs} ms)`);
+      } else {
+        show("err", j.error ?? "Browserless connection failed");
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Request failed";
+      setBrowserlessCheck({ ok: false, configured: true, error: msg });
+      show("err", msg);
+    } finally {
+      setCheckingBrowserless(false);
     }
   }
 
@@ -228,18 +262,57 @@ export default function SettingsClient({
 
                 <label className="field">
                   <span className="field-label">Browserless URL</span>
-                  <input
-                    className="input"
-                    placeholder="wss://chrome.browserless.io?token=…"
-                    value={vals.browserlessUrl ?? ""}
-                    disabled={!isAdmin}
-                    onChange={(e) =>
-                      setVals((c) => ({ ...c, browserlessUrl: e.target.value }))
-                    }
-                  />
+                  <div className="row" style={{ gap: 8 }}>
+                    <input
+                      className="input"
+                      style={{ flex: 1 }}
+                      placeholder="wss://chrome.browserless.io?token=…"
+                      value={vals.browserlessUrl ?? ""}
+                      disabled={!isAdmin}
+                      onChange={(e) => {
+                        setBrowserlessCheck(null);
+                        setVals((c) => ({ ...c, browserlessUrl: e.target.value }));
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      onClick={() => void testBrowserless()}
+                      disabled={checkingBrowserless}
+                    >
+                      {checkingBrowserless ? "Checking…" : "Test connection"}
+                    </button>
+                  </div>
                   <span className="field-hint">
-                    Remote Chromium endpoint for the scraper.
+                    Remote Chromium endpoint for the scraper. Leave blank to test saved/env URL or use local Chromium.
                   </span>
+                  {browserlessCheck && (
+                    <div
+                      className="row"
+                      style={{ gap: 8, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}
+                    >
+                      <span
+                        className={`badge ${
+                          browserlessCheck.ok
+                            ? "ok"
+                            : browserlessCheck.configured
+                              ? "err"
+                              : "warn"
+                        }`}
+                      >
+                        {browserlessCheck.ok
+                          ? "Connected"
+                          : browserlessCheck.configured
+                            ? "Failed"
+                            : "Not configured"}
+                      </span>
+                      <span className="muted" style={{ fontSize: 12 }}>
+                        {browserlessCheck.ok
+                          ? `${browserlessCheck.browserVersion ?? "Chromium"} · ${browserlessCheck.latencyMs ?? 0} ms (${browserlessCheck.endpoint})`
+                          : browserlessCheck.error}
+                      </span>
+                    </div>
+                  )}
                 </label>
               </div>
 
