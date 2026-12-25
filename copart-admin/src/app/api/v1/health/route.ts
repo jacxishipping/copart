@@ -1,0 +1,36 @@
+import { prisma } from "@/lib/db";
+import { withApiV1, corsPreflight, ApiV1Error } from "@/lib/api-v1";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export function OPTIONS() {
+  return corsPreflight();
+}
+
+export function GET(req: Request) {
+  return withApiV1(req, { scope: null }, async () => {
+    try {
+      const [lots, sales, agg] = await Promise.all([
+        prisma.lot.count(),
+        prisma.sale.count(),
+        prisma.lot.aggregate({ _max: { scrapedAt: true } }),
+      ]);
+      return {
+        data: {
+          status: "ok",
+          version: "1.0.0",
+          db: "connected",
+          catalog: {
+            lots,
+            sales,
+            lastScraped: agg._max.scrapedAt,
+          },
+          time: new Date().toISOString(),
+        },
+      };
+    } catch {
+      throw new ApiV1Error(503, "DB_UNAVAILABLE", "Database connection failed.");
+    }
+  });
+}
