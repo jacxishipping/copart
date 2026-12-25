@@ -1,4 +1,4 @@
-# Render Blueprint for the Copart REST API & Admin Panel
+# Render Blueprint for the Copart REST API, Admin Panel & Scraper Worker
 # Docs: https://render.com/docs/blueprint-spec
 
 services:
@@ -23,6 +23,25 @@ services:
         generateValue: true
       - key: API_CORS_ORIGIN
         value: "*"
+
+  - type: worker
+    name: copart-worker
+    runtime: docker
+    region: oregon
+    plan: 1c-2g
+    dockerfilePath: ./Dockerfile.worker
+    dockerContext: .
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: copart-db
+          property: connectionString
+      - key: SCRAPER_DIR
+        value: /app/scraper
+      - key: SCRAPER_PYTHON
+        value: python3
+      - key: WORKER_POLL_MS
+        value: "4000"
 
 databases:
   - name: copart-db

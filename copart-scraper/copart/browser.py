@@ -147,12 +147,28 @@ class BrowserEngine2:
                 from patchright.async_api import async_playwright
 
                 self._pw = await async_playwright().start()
-                self._browser = await self._pw.chromium.launch(
-                    headless=self.settings.headless,
-                    channel="chrome",  # real Chrome binary when installed
-                    proxy=proxy,
-                    args=["--disable-blink-features=AutomationControlled"],
-                )
+                launch_args = [
+                    "--disable-blink-features=AutomationControlled",
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                ]
+                try:
+                    self._browser = await self._pw.chromium.launch(
+                        headless=self.settings.headless,
+                        channel="chrome",  # real Chrome binary when installed
+                        proxy=proxy,
+                        args=launch_args,
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "chrome channel unavailable (%s); falling back to bundled chromium",
+                        exc,
+                    )
+                    self._browser = await self._pw.chromium.launch(
+                        headless=self.settings.headless,
+                        proxy=proxy,
+                        args=launch_args,
+                    )
             elif engine is BrowserEngine.CAMOUFOX:
                 from camoufox.async_api import AsyncCamoufox
 
