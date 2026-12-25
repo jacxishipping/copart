@@ -260,6 +260,22 @@ export function DocsClient({
             >
               GraphQL
             </a>
+            <a
+              href="/api/mcp"
+              target="_blank"
+              rel="noreferrer"
+              className="btn ghost sm"
+            >
+              MCP
+            </a>
+            <a
+              href="/api/metrics"
+              target="_blank"
+              rel="noreferrer"
+              className="btn ghost sm"
+            >
+              Metrics
+            </a>
           </div>
         </div>
 

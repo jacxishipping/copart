@@ -1,5 +1,6 @@
 import "server-only";
 import { prisma } from "./db";
+import { enqueueBullJob, publishEvent } from "./redis";
 export {
   MAX_REFRESH_LOTS,
   MAX_TARGET_YARDS,
@@ -68,7 +69,7 @@ export async function enqueue(
     create: { name: jobName, enabled: false },
     update: {},
   });
-  return prisma.jobRun.create({
+  const run = await prisma.jobRun.create({
     data: {
       jobId: job.id,
       jobName,
@@ -78,6 +79,11 @@ export async function enqueue(
       config: (opts.config ?? undefined) as never,
     },
   });
+  // Push onto BullMQ for instant worker pickup when REDIS_URL is configured;
+  // worker Postgres polling remains active as a durable fallback.
+  void enqueueBullJob(run.id, jobName);
+  void publishEvent("job.queued", { runId: run.id, jobName, trigger: run.trigger });
+  return run;
 }
 
 export async function cancelRun(id: string, by: string) {

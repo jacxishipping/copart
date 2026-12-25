@@ -18,6 +18,12 @@ import path from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { buildJobArgv, JOB_TIMEOUT_MIN } from "../shared/jobs.mjs";
 import { deliverWithRetry } from "../shared/notify.mjs";
+import {
+  getRedisUrl,
+  invalidateCatalogCaches,
+  publishEvent,
+  startBullWorker,
+} from "../shared/redis.mjs";
 
 const prisma = new PrismaClient();
 
@@ -258,8 +264,17 @@ async function runOne(run) {
   const buffer = { text: `${ts()} starting: ${PYTHON} ${argv.join(" ")}\n`, dirty: false, alive: true };
   const flush = flushLoop(run.id, buffer);
 
-  child.stdout.on("data", (d) => appendLog(run.id, d.toString(), buffer));
-  child.stderr.on("data", (d) => appendLog(run.id, d.toString(), buffer));
+  child.stdout.on("data", (d) => {
+    const s = d.toString();
+    appendLog(run.id, s, buffer);
+    void publishEvent("job.log", { runId: run.id, jobName, chunk: s.slice(0, 4000) });
+  });
+  child.stderr.on("data", (d) => {
+    const s = d.toString();
+    appendLog(run.id, s, buffer);
+    void publishEvent("job.log", { runId: run.id, jobName, chunk: s.slice(0, 4000) });
+  });
+  void publishEvent("job.started", { runId: run.id, jobName, startedAt: startedAt.toISOString() });
 
   const timeoutMs = (TIMEOUT_MIN[jobName] ?? 120) * 60_000;
   let killedByTimeout = false;
@@ -320,6 +335,12 @@ async function runOne(run) {
   // Sync on any exit where the child actually did work.
   if (code === 0 || killedByTimeout) {
     await syncToPostgres(run, scraperDir, buffer);
+    await invalidateCatalogCaches();
+    void publishEvent("catalog.synced", {
+      runId: run.id,
+      jobName,
+      ...parseProgress(buffer.text),
+    });
 
     // Alerts evaluate against the data that was just synced. A failure here
     // must not mark a successful scrape as failed: the catalog is updated and
@@ -362,9 +383,16 @@ async function runOne(run) {
     data: { lastRunAt: new Date() },
   });
 
+  const finalStatus = killedByTimeout ? "failed" : code === 0 ? "success" : "failed";
+  void publishEvent("job.finished", {
+    runId: run.id,
+    jobName,
+    status: finalStatus,
+    exitCode: code,
+  });
+
   // Notify subscribed webhooks with `job_completed` event (fire-and-forget).
   try {
-    const finalStatus = killedByTimeout ? "failed" : code === 0 ? "success" : "failed";
     const hooks = await prisma.webhook.findMany({
       where: { enabled: true, events: { has: "job_completed" } },
       take: 25,
@@ -609,6 +637,25 @@ async function pruneOldTelemetry() {
   }
 }
 
+const inFlightRuns = new Set();
+
+async function claimById(runId) {
+  if (inFlightRuns.has(runId)) return false;
+  const run = await prisma.jobRun.findUnique({ where: { id: runId } });
+  if (!run || run.status !== "queued") return false;
+  inFlightRuns.add(runId);
+  activeRunState = { status: "running", currentRunId: run.id, currentJobName: run.jobName };
+  await writeHeartbeat();
+  try {
+    await runOne(run);
+  } finally {
+    inFlightRuns.delete(runId);
+    activeRunState = { status: "idle", currentRunId: null, currentJobName: null };
+    await writeHeartbeat();
+  }
+  return true;
+}
+
 async function claim() {
   // Recover runs whose worker died mid-flight.
   const stale = await prisma.jobRun.findMany({
@@ -640,15 +687,7 @@ async function claim() {
       orderBy: { createdAt: "asc" },
     }));
   if (!next) return false;
-  activeRunState = { status: "running", currentRunId: next.id, currentJobName: next.jobName };
-  await writeHeartbeat();
-  try {
-    await runOne(next);
-  } finally {
-    activeRunState = { status: "idle", currentRunId: null, currentJobName: null };
-    await writeHeartbeat();
-  }
-  return true;
+  return claimById(next.id);
 }
 
 async function main() {
@@ -658,14 +697,17 @@ async function main() {
   console.log(
     `  browserless : ${BROWSERLESS ? BROWSERLESS.replace(/token=[^&]*/, "token=***") : "(not set — using local Chrome)"}`
   );
+  console.log(`  redis/bull  : ${getRedisUrl() ? "enabled (BullMQ + Pub/Sub)" : "disabled (Postgres polling)"}`);
   console.log(`  poll        : ${POLL_MS}ms`);
   console.log(`  scheduler   : cron evaluator active (UTC)`);
 
   let stopping = false;
+  let bullWorker = null;
   const stop = () => {
     stopping = true;
     activeRunState = { ...activeRunState, status: "stopping" };
     void writeHeartbeat();
+    if (bullWorker) void bullWorker.close().catch(() => {});
     console.log(`[${ts()}] draining…`);
   };
   process.on("SIGTERM", stop);
@@ -674,6 +716,11 @@ async function main() {
   await reconcileOnBoot();
   await writeHeartbeat();
   const hbTimer = setInterval(() => void writeHeartbeat(), HEARTBEAT_MS);
+
+  bullWorker = startBullWorker(async ({ runId }) => {
+    if (stopping || !runId) return;
+    await claimById(runId);
+  }, Number(process.env.BULL_CONCURRENCY ?? 2));
 
   while (!stopping) {
     try {
@@ -689,6 +736,7 @@ async function main() {
   }
 
   clearInterval(hbTimer);
+  if (bullWorker) await bullWorker.close().catch(() => {});
   await prisma.$disconnect();
   process.exit(0);
 }

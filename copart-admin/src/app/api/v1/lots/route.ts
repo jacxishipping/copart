@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { buildLotOrderBy, buildLotWhere } from "@/lib/lot-query";
+import { isMeilisearchConfigured, searchLotsMeilisearch } from "@/lib/search-engine";
 import {
   LOT_SUMMARY_SELECT,
   corsPreflight,
@@ -60,6 +61,56 @@ export function GET(req: Request) {
           fields: full ? "full" : "summary",
         },
       };
+    }
+
+    // Optional Meilisearch fast path when free-text ?q= is provided and MEILISEARCH_URL is set.
+    const freeText = (q.get("q") ?? "").trim();
+    if (freeText && !cursorParam && isMeilisearchConfigured()) {
+      const meili = await searchLotsMeilisearch(freeText, {
+        limit: perPage,
+        offset: skip,
+      });
+      if (meili && meili.lotNumbers.length > 0) {
+        const meiliWhere = {
+          AND: [where, { lotNumber: { in: meili.lotNumbers } }],
+        };
+        const hydrated = full
+          ? await prisma.lot.findMany({ where: meiliWhere as never })
+          : await prisma.lot.findMany({
+              where: meiliWhere as never,
+              select: LOT_SUMMARY_SELECT,
+            });
+        const byId = new Map(hydrated.map((r) => [r.lotNumber, r]));
+        const ordered = meili.lotNumbers
+          .map((id) => byId.get(id))
+          .filter((r): r is NonNullable<typeof r> => Boolean(r));
+        const total = Math.max(ordered.length, meili.estimatedTotalHits);
+        const pages = Math.max(1, Math.ceil(total / perPage));
+        return {
+          data: ordered.map((r) =>
+            full
+              ? serializeLotDetail(r as unknown as Record<string, unknown>)
+              : serializeLotSummary(r as unknown as Record<string, unknown>)
+          ),
+          meta: {
+            mode: "page",
+            searchEngine: "meilisearch",
+            processingTimeMs: meili.processingTimeMs,
+            total,
+            page,
+            perPage,
+            pages,
+            hasMore: page < pages,
+            nextCursor:
+              page < pages && ordered.length > 0
+                ? ordered[ordered.length - 1].lotNumber
+                : null,
+            sort,
+            dir,
+            fields: full ? "full" : "summary",
+          },
+        };
+      }
     }
 
     const [total, rows] = await Promise.all([

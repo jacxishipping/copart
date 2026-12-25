@@ -9,6 +9,7 @@ import {
 } from "@/lib/api-auth";
 import { corsHeaders, corsPreflight } from "@/lib/api-v1";
 import { apiRateLimiter, rateLimitHeaders } from "@/lib/rate-limit";
+import { checkMonthlyQuotaRedis, checkRateLimitRedis } from "@/lib/redis";
 import { graphqlSchema } from "@/lib/graphql/schema";
 import { createLoaders } from "@/lib/graphql/loaders";
 import { aliasLimitRule, depthLimitRule } from "@/lib/graphql/depth-limit";
@@ -166,7 +167,9 @@ async function handleGraphql(req: Request): Promise<Response> {
     const rlKey = principal.apiKeyId
       ? `key:${principal.apiKeyId}`
       : `session:${principal.userId}`;
-    const rl = apiRateLimiter.check(rlKey, principal.rateLimitPerMin);
+    const rl =
+      (await checkRateLimitRedis(rlKey, principal.rateLimitPerMin)) ??
+      apiRateLimiter.check(rlKey, principal.rateLimitPerMin);
     Object.assign(extraHeaders, rateLimitHeaders(rl));
     if (!rl.allowed) {
       logGraphqlRequest(req, principal, 429, Date.now() - started);
@@ -185,15 +188,27 @@ async function handleGraphql(req: Request): Promise<Response> {
     }
 
     if (principal.apiKeyId && principal.monthlyQuota && principal.monthlyQuota > 0) {
-      const now = new Date();
-      const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-      const used = await prisma.apiRequestLog.count({
-        where: { apiKeyId: principal.apiKeyId, createdAt: { gte: monthStart } },
-      });
-      const remaining = Math.max(0, principal.monthlyQuota - used);
+      const redisQuota = await checkMonthlyQuotaRedis(
+        principal.apiKeyId,
+        principal.monthlyQuota
+      );
+      let allowed = true;
+      let remaining = 0;
+      if (redisQuota) {
+        allowed = redisQuota.allowed;
+        remaining = redisQuota.remaining;
+      } else {
+        const now = new Date();
+        const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+        const used = await prisma.apiRequestLog.count({
+          where: { apiKeyId: principal.apiKeyId, createdAt: { gte: monthStart } },
+        });
+        allowed = used < principal.monthlyQuota;
+        remaining = Math.max(0, principal.monthlyQuota - used - 1);
+      }
       extraHeaders["X-Quota-Limit"] = String(principal.monthlyQuota);
-      extraHeaders["X-Quota-Remaining"] = String(Math.max(0, remaining - 1));
-      if (used >= principal.monthlyQuota) {
+      extraHeaders["X-Quota-Remaining"] = String(remaining);
+      if (!allowed) {
         logGraphqlRequest(req, principal, 429, Date.now() - started);
         return Response.json(
           {

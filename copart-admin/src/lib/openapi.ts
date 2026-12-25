@@ -751,6 +751,90 @@ export function buildOpenApiSpec(serverUrl = "") {
         responses: { "200": { description: "Job cancelled" }, "409": { description: "Job not cancellable" } },
       },
     },
+    "/api/v1/stream": {
+      get: {
+        tags: ["Realtime"],
+        summary: "Subscribe to real-time platform events via Server-Sent Events (SSE)",
+        description:
+          "Streams live job.queued, job.started, job.log, job.finished, catalog.synced, and worker heartbeat events over text/event-stream using Redis Pub/Sub (with automatic DB fallback).",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        parameters: [
+          {
+            name: "events",
+            in: "query",
+            description: "Comma-separated event filter (e.g. job.finished,catalog.synced)",
+            schema: { type: "string" },
+            example: "job.finished,catalog.synced",
+          },
+        ],
+        responses: {
+          "200": { description: "text/event-stream SSE event stream" },
+        },
+      },
+    },
+    "/api/v1/lots/{lotNumber}/archive-images": {
+      post: {
+        tags: ["Lots"],
+        summary: "Archive a lot's photos permanently to Cloudflare R2 / S3 storage",
+        security: AUTH_REQUIRED,
+        "x-scope": "jobs",
+        parameters: [
+          {
+            name: "lotNumber",
+            in: "path",
+            required: true,
+            description: "6-12 digit Copart lot number",
+            schema: { type: "string" },
+            example: "77057916",
+          },
+        ],
+        responses: {
+          "200": { description: "Archived CDN image URLs saved to extra.archived_images" },
+          "404": { description: "Lot not found" },
+          "503": { description: "R2 storage not configured" },
+        },
+      },
+    },
+    "/api/v1/rpc/copart.v1.CopartService/StreamLots": {
+      post: {
+        tags: ["RPC"],
+        summary: "ConnectRPC-compatible NDJSON bulk lot streaming (up to 50,000 lots)",
+        description:
+          "Streams filtered lots in keyset cursor batches of 500 over application/x-ndjson without buffering the entire result set. Matches proto/copart/v1/copart.proto CopartService.StreamLots.",
+        security: AUTH_REQUIRED,
+        "x-scope": "read",
+        requestBody: {
+          required: false,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                properties: {
+                  q: { type: "string" },
+                  make: { type: "string" },
+                  model: { type: "string" },
+                  state: { type: "string" },
+                  damage: { type: "string" },
+                  yearMin: { type: "integer" },
+                  yearMax: { type: "integer" },
+                  bidMin: { type: "number" },
+                  bidMax: { type: "number" },
+                  runsAndDrives: { type: "boolean" },
+                  hasKeys: { type: "boolean" },
+                  limit: { type: "integer", default: 5000, maximum: 50000 },
+                  fields: { type: "string", enum: ["summary", "full"], default: "summary" },
+                },
+              },
+              example: { make: "TOYOTA", state: "CA", limit: 1000 },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Newline-delimited JSON stream of LotSummary or LotDetail records" },
+        },
+      },
+    },
   };
 
   return {

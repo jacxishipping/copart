@@ -26,6 +26,7 @@ function runStep(cmd, args, label) {
 }
 
 runStep("npx", ["prisma", "db", "push", "--skip-generate"], "prisma db push");
+runStep(process.execPath, ["scripts/ensure-indexes.mjs"], "ensure pg_trgm search indexes");
 
 const adminEmail = (process.env.ADMIN_EMAIL ?? "").trim();
 const adminPassword = process.env.ADMIN_PASSWORD ?? "";

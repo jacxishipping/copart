@@ -421,10 +421,14 @@ export default function JobsPage() {
 function RunDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const [run, setRun] = useState<any>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [streamed, setStreamed] = useState(false);
 
   useEffect(() => {
     let alive = true;
-    const load = () =>
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let es: EventSource | null = null;
+
+    const loadOnce = () =>
       fetch(`/api/jobs/${id}`)
         .then(async (r) => {
           const d = await r.json();
@@ -432,11 +436,46 @@ function RunDrawer({ id, onClose }: { id: string; onClose: () => void }) {
           if (alive) setRun(d.run);
         })
         .catch((e) => alive && setErr(e.message));
-    void load();
-    const t = setInterval(load, 4000);
+
+    if (typeof EventSource !== "undefined") {
+      es = new EventSource(`/api/jobs/${id}/stream`);
+      es.addEventListener("snapshot", (ev) => {
+        if (!alive) return;
+        try {
+          setRun(JSON.parse((ev as MessageEvent).data));
+          setStreamed(true);
+        } catch {
+          /* ignore */
+        }
+      });
+      es.addEventListener("log", (ev) => {
+        if (!alive) return;
+        try {
+          const { chunk } = JSON.parse((ev as MessageEvent).data) as { chunk?: string };
+          if (chunk) {
+            setRun((prev: any) =>
+              prev ? { ...prev, log: (prev.log ?? "") + chunk } : prev
+            );
+          }
+        } catch {
+          /* ignore */
+        }
+      });
+      es.onerror = () => {
+        // If SSE closes (e.g. completed run or proxy timeout), fall back to a single refresh.
+        if (es && es.readyState === EventSource.CLOSED) {
+          setStreamed(false);
+        }
+      };
+    } else {
+      void loadOnce();
+      pollTimer = setInterval(loadOnce, 4000);
+    }
+
     return () => {
       alive = false;
-      clearInterval(t);
+      if (es) es.close();
+      if (pollTimer) clearInterval(pollTimer);
     };
   }, [id]);
 
@@ -450,7 +489,7 @@ function RunDrawer({ id, onClose }: { id: string; onClose: () => void }) {
           <>
             {run.trigger} · started {stamp(run.startedAt)} ·{" "}
             {duration(run.startedAt, run.finishedAt)}
-            {live && " (live)"}
+            {live && (streamed ? " (live SSE)" : " (live)")}
           </>
         ) : undefined
       }

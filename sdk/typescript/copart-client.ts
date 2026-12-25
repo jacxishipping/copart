@@ -10,15 +10,27 @@
  *   const { data: estimate } = await client.estimateLot("77057916", { shipping: 650 });
  */
 
+import type {
+  ApiEnvelope,
+  ArchiveImagesData,
+  CostEstimate,
+  DealLot,
+  HealthData,
+  LotDetail,
+  LotSummary,
+  MarketCompsData,
+  SaleSummary,
+  SearchLotsQuery,
+  StreamLotsRequest,
+  VinDecodeData,
+  YardSummary,
+} from "./schema";
+
+export type * from "./schema";
+
 export type CopartClientConfig = {
   baseUrl: string;
   apiKey: string;
-};
-
-export type ApiEnvelope<T> = {
-  data: T;
-  meta?: Record<string, unknown>;
-  requestId: string;
 };
 
 export class CopartApiError extends Error {
@@ -79,28 +91,37 @@ export class CopartApiClient {
   }
 
   health() {
-    return this.request<Record<string, unknown>>("GET", "/api/v1/health");
+    return this.request<HealthData>("GET", "/api/v1/health");
   }
 
-  searchLots(query?: Record<string, string | number | boolean | undefined>) {
-    return this.request<Record<string, unknown>[]>("GET", "/api/v1/lots", { query });
+  searchLots(query?: SearchLotsQuery) {
+    return this.request<LotSummary[]>("GET", "/api/v1/lots", {
+      query: query as Record<string, string | number | boolean | undefined>,
+    });
   }
 
   batchLots(lotNumbers: string[], fields: "summary" | "full" = "summary") {
-    return this.request<Record<string, unknown>[]>("POST", "/api/v1/lots/batch", {
+    return this.request<LotSummary[]>("POST", "/api/v1/lots/batch", {
       body: { lotNumbers, fields },
     });
   }
 
   getLot(lotNumber: string) {
-    return this.request<Record<string, unknown>>("GET", `/api/v1/lots/${encodeURIComponent(lotNumber)}`);
+    return this.request<LotDetail>("GET", `/api/v1/lots/${encodeURIComponent(lotNumber)}`);
   }
 
   estimateLot(lotNumber: string, query?: { bid?: number; shipping?: number; targetMarginPct?: number }) {
-    return this.request<Record<string, unknown>>(
+    return this.request<{ lot: Record<string, unknown>; estimate: CostEstimate }>(
       "GET",
       `/api/v1/lots/${encodeURIComponent(lotNumber)}/estimate`,
       { query }
+    );
+  }
+
+  archiveLotImages(lotNumber: string) {
+    return this.request<ArchiveImagesData>(
+      "POST",
+      `/api/v1/lots/${encodeURIComponent(lotNumber)}/archive-images`
     );
   }
 
@@ -112,7 +133,7 @@ export class CopartApiClient {
   }
 
   lookupVin(vin: string, fields: "summary" | "full" = "summary") {
-    return this.request<Record<string, unknown>[]>(
+    return this.request<LotSummary[]>(
       "GET",
       `/api/v1/vin/${encodeURIComponent(vin)}`,
       { query: { fields } }
@@ -120,7 +141,7 @@ export class CopartApiClient {
   }
 
   decodeVin(vin: string, refresh = false) {
-    return this.request<Record<string, unknown>>(
+    return this.request<VinDecodeData>(
       "GET",
       `/api/v1/vin/${encodeURIComponent(vin)}/decode`,
       { query: refresh ? { refresh: "1" } : undefined }
@@ -136,19 +157,19 @@ export class CopartApiClient {
     page?: number;
     perPage?: number;
   }) {
-    return this.request<Record<string, unknown>[]>("GET", "/api/v1/deals", { query });
+    return this.request<DealLot[]>("GET", "/api/v1/deals", { query });
   }
 
   marketComps(query: { make: string; model: string; year?: number; damage?: string }) {
-    return this.request<Record<string, unknown>>("GET", "/api/v1/market/comps", { query });
+    return this.request<MarketCompsData>("GET", "/api/v1/market/comps", { query });
   }
 
   listSales(query?: Record<string, string | number | undefined>) {
-    return this.request<Record<string, unknown>[]>("GET", "/api/v1/sales", { query });
+    return this.request<SaleSummary[]>("GET", "/api/v1/sales", { query });
   }
 
   listYards(query?: { state?: string; q?: string }) {
-    return this.request<Record<string, unknown>[]>("GET", "/api/v1/yards", { query });
+    return this.request<YardSummary[]>("GET", "/api/v1/yards", { query });
   }
 
   triggerJob(body: {
@@ -179,5 +200,39 @@ export class CopartApiClient {
       body: JSON.stringify({ query, variables }),
     });
     return res.json();
+  }
+
+  /**
+   * High-throughput NDJSON streaming RPC (ConnectRPC-compatible) over up to 50,000 lots.
+   */
+  async *streamLots(filter: StreamLotsRequest = {}): AsyncGenerator<LotSummary> {
+    const res = await fetch(`${this.baseUrl}/api/v1/rpc/copart.v1.CopartService/StreamLots`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(filter),
+    });
+    if (!res.ok || !res.body) {
+      throw new CopartApiError(res.status, "STREAM_FAILED", `StreamLots failed with HTTP ${res.status}`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed) yield JSON.parse(trimmed) as LotSummary;
+      }
+    }
+    if (buffer.trim()) {
+      yield JSON.parse(buffer.trim()) as LotSummary;
+    }
   }
 }

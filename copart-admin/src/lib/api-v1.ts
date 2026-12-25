@@ -10,6 +10,15 @@ import {
   type ApiScope,
 } from "./api-auth";
 import { apiRateLimiter, rateLimitHeaders } from "./rate-limit";
+import { checkMonthlyQuotaRedis, checkRateLimitRedis } from "./redis";
+import {
+  captureException,
+  exportOtlpSpan,
+  parseOrCreateTraceContext,
+  recordCacheMetric,
+  recordHttpMetric,
+  recordRateLimitMetric,
+} from "./telemetry";
 import { PAGE_MAX } from "./lot-query";
 
 export class ApiV1Error extends Error {
@@ -30,9 +39,9 @@ export function corsHeaders(): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, X-API-Key, Content-Type",
+    "Access-Control-Allow-Headers": "Authorization, X-API-Key, Content-Type, traceparent",
     "Access-Control-Expose-Headers":
-      "X-Request-Id, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-Quota-Limit, X-Quota-Remaining, X-Export-Rows, X-Export-Total, X-Export-Truncated",
+      "X-Request-Id, traceparent, X-Cache, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-Quota-Limit, X-Quota-Remaining, X-Export-Rows, X-Export-Total, X-Export-Truncated",
     "Access-Control-Max-Age": "86400",
   };
 }
@@ -224,11 +233,41 @@ export async function withApiV1(
   const started = Date.now();
   const requestId = randomUUID();
   const url = new URL(req.url);
+  const trace = parseOrCreateTraceContext(req.headers.get("traceparent"));
   const baseHeaders: Record<string, string> = {
     ...corsHeaders(),
     "X-Request-Id": requestId,
+    traceparent: trace.traceparent,
   };
   let principal: ApiPrincipal | null = null;
+
+  const finalizeTelemetry = (status: number, extraHeaders?: Headers | Record<string, string>) => {
+    const ended = Date.now();
+    const durationMs = ended - started;
+    recordHttpMetric(req.method, url.pathname, status, durationMs);
+    if (extraHeaders) {
+      const cacheVal =
+        extraHeaders instanceof Headers
+          ? extraHeaders.get("x-cache")
+          : extraHeaders["X-Cache"] ?? extraHeaders["x-cache"];
+      if (cacheVal === "HIT") recordCacheMetric(true);
+      else if (cacheVal === "MISS") recordCacheMetric(false);
+    }
+    exportOtlpSpan({
+      trace,
+      name: `${req.method} ${url.pathname}`,
+      startTimeMs: started,
+      endTimeMs: ended,
+      statusCode: status,
+      attributes: {
+        "http.method": req.method,
+        "http.route": url.pathname,
+        "http.status_code": status,
+        "copart.request_id": requestId,
+      },
+    });
+    logApiRequest(req, url, principal, status, durationMs);
+  };
 
   try {
     if (opts.scope) {
@@ -236,10 +275,13 @@ export async function withApiV1(
       const rlKey = principal.apiKeyId
         ? `key:${principal.apiKeyId}`
         : `session:${principal.userId}`;
-      const rl = apiRateLimiter.check(rlKey, principal.rateLimitPerMin);
+      const rl =
+        (await checkRateLimitRedis(rlKey, principal.rateLimitPerMin)) ??
+        apiRateLimiter.check(rlKey, principal.rateLimitPerMin);
       Object.assign(baseHeaders, rateLimitHeaders(rl));
       if (!rl.allowed) {
-        logApiRequest(req, url, principal, 429, Date.now() - started);
+        recordRateLimitMetric();
+        finalizeTelemetry(429);
         return NextResponse.json(
           {
             error: {
@@ -252,18 +294,31 @@ export async function withApiV1(
         );
       }
 
-      // Optional monthly quota cap per API key (UTC calendar month).
+      // Optional monthly quota cap per API key (Redis atomic counter with DB fallback).
       if (principal.apiKeyId && principal.monthlyQuota && principal.monthlyQuota > 0) {
-        const now = new Date();
-        const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-        const used = await prisma.apiRequestLog.count({
-          where: { apiKeyId: principal.apiKeyId, createdAt: { gte: monthStart } },
-        });
-        const remaining = Math.max(0, principal.monthlyQuota - used);
+        const redisQuota = await checkMonthlyQuotaRedis(
+          principal.apiKeyId,
+          principal.monthlyQuota
+        );
+        let allowed = true;
+        let remaining = 0;
+        if (redisQuota) {
+          allowed = redisQuota.allowed;
+          remaining = redisQuota.remaining;
+        } else {
+          const now = new Date();
+          const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+          const used = await prisma.apiRequestLog.count({
+            where: { apiKeyId: principal.apiKeyId, createdAt: { gte: monthStart } },
+          });
+          allowed = used < principal.monthlyQuota;
+          remaining = Math.max(0, principal.monthlyQuota - used - 1);
+        }
         baseHeaders["X-Quota-Limit"] = String(principal.monthlyQuota);
-        baseHeaders["X-Quota-Remaining"] = String(Math.max(0, remaining - 1));
-        if (used >= principal.monthlyQuota) {
-          logApiRequest(req, url, principal, 429, Date.now() - started);
+        baseHeaders["X-Quota-Remaining"] = String(remaining);
+        if (!allowed) {
+          recordRateLimitMetric();
+          finalizeTelemetry(429);
           return NextResponse.json(
             {
               error: {
@@ -284,13 +339,13 @@ export async function withApiV1(
       for (const [k, v] of Object.entries(baseHeaders)) {
         if (!result.headers.has(k)) result.headers.set(k, v);
       }
-      logApiRequest(req, url, principal, result.status, Date.now() - started);
+      finalizeTelemetry(result.status, result.headers);
       return result;
     }
 
     const status = result.status ?? 200;
     const headers = { ...baseHeaders, ...(result.headers ?? {}) };
-    logApiRequest(req, url, principal, status, Date.now() - started);
+    finalizeTelemetry(status, headers);
     return NextResponse.json(
       {
         data: result.data,
@@ -322,7 +377,15 @@ export async function withApiV1(
       message = e.message;
     }
 
-    logApiRequest(req, url, principal, status, Date.now() - started);
+    if (status >= 500) {
+      captureException(e, {
+        requestId,
+        method: req.method,
+        path: url.pathname,
+        traceId: trace.traceId,
+      });
+    }
+    finalizeTelemetry(status);
     return NextResponse.json(
       {
         error: {

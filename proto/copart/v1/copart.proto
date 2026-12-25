@@ -1,0 +1,217 @@
+syntax = "proto3";
+
+package copart.v1;
+
+option go_package = "github.com/jacxishipping/copart/gen/copart/v1;copartv1";
+
+// CopartService exposes high-throughput RPC and server-streaming access to the
+// Copart auction catalog, buyer fee estimation, deal scoring, market comps,
+// VIN decoding, and live refresh jobs.
+//
+// Compatible with gRPC and ConnectRPC (application/json, application/proto,
+// or NDJSON streaming at POST /api/v1/rpc/copart.v1.CopartService/StreamLots).
+service CopartService {
+  rpc SearchLots(SearchLotsRequest) returns (SearchLotsResponse);
+  rpc StreamLots(StreamLotsRequest) returns (stream LotSummary);
+  rpc GetLot(GetLotRequest) returns (LotDetail);
+  rpc EstimateLot(EstimateLotRequest) returns (CostEstimate);
+  rpc FindDeals(FindDealsRequest) returns (FindDealsResponse);
+  rpc MarketComps(MarketCompsRequest) returns (MarketCompsResponse);
+  rpc DecodeVin(DecodeVinRequest) returns (VinDecodeResponse);
+  rpc RefreshLot(RefreshLotRequest) returns (RefreshLotResponse);
+}
+
+message SearchLotsRequest {
+  string q = 1;
+  string make = 2;
+  string model = 3;
+  string state = 4;
+  string damage = 5;
+  int32 year_min = 6;
+  int32 year_max = 7;
+  double bid_min = 8;
+  double bid_max = 9;
+  bool runs_and_drives = 10;
+  bool has_keys = 11;
+  string sort = 12;
+  string dir = 13;
+  int32 page = 14;
+  int32 per_page = 15;
+  string cursor = 16;
+}
+
+message StreamLotsRequest {
+  string q = 1;
+  string make = 2;
+  string model = 3;
+  string state = 4;
+  string damage = 5;
+  int32 year_min = 6;
+  int32 year_max = 7;
+  double bid_min = 8;
+  double bid_max = 9;
+  bool runs_and_drives = 10;
+  bool has_keys = 11;
+  int32 limit = 12;   // max 50000
+  string fields = 13; // "summary" | "full"
+}
+
+message LotSummary {
+  string lot_number = 1;
+  string sale_id = 2;
+  int32 year = 3;
+  string make = 4;
+  string model = 5;
+  string trim = 6;
+  string body_style = 7;
+  string damage = 8;
+  string secondary_damage = 9;
+  string condition = 10;
+  string odometer = 11;
+  double odometer_miles = 12;
+  string engine = 13;
+  string drive = 14;
+  string transmission = 15;
+  string fuel = 16;
+  string color = 17;
+  string keys_present = 18;
+  double current_bid = 19;
+  double buy_now = 20;
+  double retail_value = 21;
+  double min_bid = 22;
+  string bid_status = 23;
+  string sale_status = 24;
+  string auction_date = 25;
+  string yard = 26;
+  string yard_name = 27;
+  string yard_state = 28;
+  string title_type = 29;
+  string title_state = 30;
+  int32 image_count = 31;
+  string thumbnail_url = 32;
+  repeated string images = 33;
+  string vin = 34;
+  string lot_url = 35;
+  bool detail_enriched = 36;
+  string scraped_at = 37;
+}
+
+message SearchLotsResponse {
+  repeated LotSummary items = 1;
+  int32 total = 2;
+  int32 page = 3;
+  int32 per_page = 4;
+  bool has_more = 5;
+  string next_cursor = 6;
+}
+
+message GetLotRequest {
+  string lot_number = 1;
+}
+
+message LotDetail {
+  LotSummary summary = 1;
+  repeated string image_thumbs = 2;
+  repeated string image_hires = 3;
+  repeated string archived_images = 4;
+  string announcements = 5;
+  double sold_price = 6;
+  string sold_at = 7;
+}
+
+message EstimateLotRequest {
+  string lot_number = 1;
+  double bid = 2;
+  double shipping = 3;
+  double repair_estimate = 4;
+  string member_tier = 5; // "secured" | "unsecured"
+}
+
+message CostEstimate {
+  double bid = 1;
+  double buyer_fee = 2;
+  double virtual_bid_fee = 3;
+  double gate_fee = 4;
+  double environmental_fee = 5;
+  double title_fee = 6;
+  double total_copart_fees = 7;
+  double shipping = 8;
+  double repair_estimate = 9;
+  double total_out_the_door = 10;
+  double retail_value = 11;
+  double estimated_equity = 12;
+  double discount_pct = 13;
+  double recommended_max_bid = 14;
+}
+
+message FindDealsRequest {
+  string make = 1;
+  string state = 2;
+  double min_discount_pct = 3;
+  double min_retail = 4;
+  double max_bid = 5;
+  int32 limit = 6;
+}
+
+message DealItem {
+  LotSummary lot = 1;
+  int32 score = 2;
+  double discount_pct = 3;
+  double estimated_equity = 4;
+  double total_out_the_door = 5;
+  double recommended_max_bid = 6;
+}
+
+message FindDealsResponse {
+  repeated DealItem deals = 1;
+  int32 total = 2;
+}
+
+message MarketCompsRequest {
+  string make = 1;
+  string model = 2;
+  int32 year = 3;
+  int32 year_delta = 4;
+  string damage = 5;
+  int32 limit = 6;
+}
+
+message MarketCompsResponse {
+  int32 sample_size = 1;
+  double avg_current_bid = 2;
+  double median_current_bid = 3;
+  double p25_current_bid = 4;
+  double p75_current_bid = 5;
+  double avg_sold_price = 6;
+  double median_sold_price = 7;
+  double avg_retail_value = 8;
+  repeated LotSummary comps = 9;
+}
+
+message DecodeVinRequest {
+  string vin = 1;
+}
+
+message VinDecodeResponse {
+  string vin = 1;
+  int32 year = 2;
+  string make = 3;
+  string model = 4;
+  string trim = 5;
+  string body_class = 6;
+  string engine = 7;
+  string drive_type = 8;
+  string fuel_type = 9;
+  int32 recall_count = 10;
+  repeated LotSummary matching_lots = 11;
+}
+
+message RefreshLotRequest {
+  repeated string lot_numbers = 1;
+}
+
+message RefreshLotResponse {
+  string run_id = 1;
+  string status = 2;
+  repeated string lot_numbers = 3;
+}

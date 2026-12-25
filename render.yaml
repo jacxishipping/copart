@@ -2,6 +2,13 @@
 # Docs: https://render.com/docs/blueprint-spec
 
 services:
+  - type: keyvalue
+    name: copart-redis
+    region: oregon
+    plan: free
+    ipAllowList: []
+    maxmemoryPolicy: noeviction
+
   - type: web
     name: copart-api
     runtime: node
@@ -19,6 +26,11 @@ services:
         fromDatabase:
           name: copart-db
           property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: copart-redis
+          property: connectionString
       - key: AUTH_SECRET
         generateValue: true
       - key: API_CORS_ORIGIN
@@ -35,6 +47,11 @@ services:
       - key: DATABASE_URL
         fromDatabase:
           name: copart-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: copart-redis
           property: connectionString
       - key: SCRAPER_DIR
         value: /app/scraper
