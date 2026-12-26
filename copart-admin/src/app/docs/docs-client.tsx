@@ -1,7 +1,8 @@
 "use client";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ThemeToggle } from "@/components/ui";
+import { GeistCopyButton } from "@/components/geist/controls";
 import { VercelMark } from "@/components/geist/primitives";
 import type { OpenApiOperation, OpenApiParam } from "@/lib/openapi";
 
@@ -115,10 +116,13 @@ export function DocsClient({
     return queryStr ? `${p}?${queryStr}` : p;
   }, [selected, paramValues]);
 
+  const [origin, setOrigin] = useState("https://your-host");
+  useEffect(() => {
+    setOrigin(window.location.origin);
+  }, []);
+
   const codeSnippets = useMemo(() => {
     if (!selected) return { curl: "", ts: "", py: "" };
-    const origin =
-      typeof window !== "undefined" ? window.location.origin : "https://your-host";
     const fullUrl = `${origin}${resolvedUrl}`;
     const hasAuth = selected.op["x-scope"] !== null;
     const keyVal = apiKey || "<YOUR_API_KEY>";
@@ -160,7 +164,7 @@ export function DocsClient({
     ].join("\n");
 
     return { curl: curlLines.join(" \\\n"), ts, py };
-  }, [selected, resolvedUrl, apiKey, bodyText]);
+  }, [selected, resolvedUrl, apiKey, bodyText, origin]);
 
   async function sendRequest() {
     if (!selected) return;
@@ -218,7 +222,7 @@ export function DocsClient({
   }
 
   return (
-    <div className="min-h-screen bg-[var(--bg)]">
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--fg)]">
       <header className="v-header sticky top-0">
         <div className="v-header-inner">
           <div className="flex items-center gap-2.5">
@@ -248,31 +252,23 @@ export function DocsClient({
           </div>
         </div>
       </header>
-      <div className="mx-auto grid max-w-[1360px] grid-cols-1 md:grid-cols-[290px_minmax(0,1fr)]">
-      <aside
-        style={{
-          borderRight: "1px solid var(--line)",
-          padding: 16,
-          overflowY: "auto",
-          position: "sticky",
-          top: "var(--header-h)",
-          height: "calc(100vh - var(--header-h))",
-          background: "var(--surface-1)",
-        }}
-      >
-        <div style={{ marginBottom: 14 }}>
-          <strong style={{ fontSize: 14.5 }}>REST &amp; Realtime Reference</strong>
-          <div className="faint" style={{ fontSize: 11.5 }}>
+      <div className="mx-auto grid max-w-[1360px] grid-cols-1 md:grid-cols-[296px_minmax(0,1fr)]">
+      <aside className="max-h-[40vh] overflow-y-auto border-b border-[var(--line)] bg-[var(--surface-1)] p-4 text-[var(--fg)] md:sticky md:top-[var(--header-h)] md:h-[calc(100vh-var(--header-h))] md:max-h-none md:border-r md:border-b-0">
+        <div className="mb-3.5">
+          <div className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--fg)]">
+            REST &amp; Realtime Reference
+          </div>
+          <div className="mt-0.5 text-[11.5px] text-[var(--fg-faint)]">
             OpenAPI 3.1 · GraphQL · MCP · SSE
           </div>
-          <div className="row" style={{ gap: 6, marginTop: 10, flexWrap: "wrap" }}>
+          <div className="mt-2.5 grid grid-cols-2 gap-1.5">
             <Link href={signedInEmail ? "/api-keys" : "/"} className="btn sm">
               {signedInEmail ? "API Keys" : "Sign in"}
             </Link>
             <a
               href="/api/v1/postman.json"
               download="copart-api.postman_collection.json"
-              className="btn ghost sm"
+              className="btn sm"
             >
               Postman
             </a>
@@ -350,7 +346,7 @@ export function DocsClient({
         ))}
       </aside>
 
-      <main style={{ padding: "24px 28px", maxWidth: 980 }}>
+      <main className="min-w-0 max-w-[980px] p-4 sm:p-6 md:p-7">
         <div className="card" style={{ marginBottom: 18 }}>
           <div className="row" style={{ gap: 12, flexWrap: "wrap", alignItems: "flex-end" }}>
             <div style={{ flex: 1, minWidth: 260 }}>
@@ -462,39 +458,36 @@ export function DocsClient({
               </code>
             </div>
 
-            <div style={{ marginTop: 16 }}>
-              <div className="row" style={{ gap: 6, marginBottom: 8 }}>
-                <span className="section-title" style={{ margin: 0, marginRight: 8 }}>
-                  Code snippet
-                </span>
-                {(
-                  [
-                    ["curl", "cURL"],
-                    ["ts", "TypeScript / JS"],
-                    ["py", "Python"],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`btn sm ${snippetTab === id ? "primary" : "ghost"}`}
-                    onClick={() => setSnippetTab(id)}
-                  >
-                    {label}
-                  </button>
-                ))}
+            <div className="mt-5">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center rounded-md border border-[var(--line-strong)] bg-[var(--bg)] p-0.5">
+                  {(
+                    [
+                      ["curl", "cURL"],
+                      ["ts", "TypeScript"],
+                      ["py", "Python"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setSnippetTab(id)}
+                      className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                        snippetTab === id
+                          ? "bg-[var(--surface-2)] text-[var(--fg)]"
+                          : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <GeistCopyButton
+                  value={codeSnippets[snippetTab]}
+                  label="Code snippet copied"
+                />
               </div>
-              <pre
-                className="mono"
-                style={{
-                  margin: 0,
-                  padding: 12,
-                  borderRadius: 6,
-                  overflowX: "auto",
-                  fontSize: 12,
-                  background: "var(--surface-2, rgba(128,128,128,0.08))",
-                }}
-              >
+              <pre className="mono m-0 overflow-x-auto rounded-md border border-[var(--line-strong)] bg-[var(--bg)] p-3.5 text-[12px] leading-relaxed text-[var(--fg)]">
                 {codeSnippets[snippetTab]}
               </pre>
             </div>
