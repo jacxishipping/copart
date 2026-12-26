@@ -12,10 +12,13 @@ import {
   IconStar,
   IconX,
 } from "@/components/icons";
-import { SlidersHorizontal } from "lucide-react";
-import { GeistPopover, GeistSwitch } from "@/components/geist/controls";
+import { Clock, Columns3, Filter, LayoutGrid, Table2 } from "lucide-react";
+import { toast } from "sonner";
+import { PageHeader } from "@/components/shell";
+import { GeistCopyButton, GeistPopover, GeistSwitch } from "@/components/geist/controls";
+import { Kbd } from "@/components/geist/primitives";
 import { Alert, Drawer, EmptyState, SkeletonRows } from "@/components/ui";
-import { ago, fmtInt, money, orDash, stamp } from "@/lib/format";
+import { ago, day, fmtInt, money, orDash, stamp } from "@/lib/format";
 import { FACET_FIELDS } from "@/lib/lot-fields";
 import {
   AiAnalysisPanel,
@@ -84,18 +87,16 @@ const COLS: {
   label: string;
   num?: boolean;
   width?: string;
+  sortable?: boolean;
 }[] = [
-  { key: "thumb", label: "", width: "56px" },
-  { key: "lotNumber", label: "Lot", width: "112px" },
-  { key: "auctionDate", label: "Auction", width: "104px" },
-  { key: "year", label: "Year", width: "68px" },
-  { key: "make", label: "Make", width: "124px" },
-  { key: "model", label: "Model" },
-  { key: "damage", label: "Damage", width: "132px" },
-  { key: "odometerMiles", label: "Miles", num: true, width: "94px" },
-  { key: "currentBid", label: "Bid", num: true, width: "92px" },
-  { key: "retailValue", label: "Retail", num: true, width: "92px" },
-  { key: "yardState", label: "State", width: "64px" },
+  { key: "compare", label: "", width: "40px", sortable: false },
+  { key: "make", label: "Vehicle", sortable: true },
+  { key: "auctionDate", label: "Auction", width: "128px", sortable: true },
+  { key: "damage", label: "Damage", width: "148px", sortable: true },
+  { key: "odometerMiles", label: "Mileage", num: true, width: "100px", sortable: true },
+  { key: "currentBid", label: "Current Bid", num: true, width: "126px", sortable: true },
+  { key: "retailValue", label: "Retail", num: true, width: "96px", sortable: true },
+  { key: "yardState", label: "State", width: "68px", sortable: true },
 ];
 
 /** Sidebar sections, in the order a buyer usually narrows a search. */
@@ -615,147 +616,266 @@ export default function CatalogPage() {
 
   return (
     <>
-      <div className="topbar">
-        <h1>Catalog</h1>
-        <span className="badge neutral plain" style={{ marginLeft: -2 }}>
-          {fmtInt(total)}
-        </span>
-        <div className="spacer" />
-        <div className="search" style={{ width: "min(300px, 42vw)" }}>
-          <IconSearch size={15} />
-          <input
-            ref={searchRef}
-            placeholder="Lot, VIN, make, model…"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            aria-label="Search lots"
-            title="Search (press /)"
-          />
-          {q && (
-            <button
-              className="btn ghost icon"
-              style={{
-                position: "absolute",
-                right: 2,
-                width: 26,
-                minHeight: 26,
-              }}
-              onClick={() => setQ("")}
-              aria-label="Clear search"
-            >
-              <IconX size={13} />
-            </button>
-          )}
-        </div>
-        <label className="chk">
-          <input
-            type="checkbox"
-            checked={enrichedOnly}
-            onChange={(e) => {
-              setEnrichedOnly(e.target.checked);
+      <PageHeader
+        title="Catalog"
+        sub={`${fmtInt(total)} indexed vehicle${total === 1 ? "" : "s"} across Copart & IAAI`}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={`btn sm ${sort === "soon" ? "primary" : ""}`}
+            onClick={() => {
+              setSort(sort === "soon" ? "scrapedAt" : "soon");
+              setDir("asc");
               setPage(1);
             }}
-          />
-          Enriched only
-        </label>
-        <a className="btn ghost sm" href={exportHref} download>
-          <IconDownload size={14} />
-          Export CSV
-        </a>
-
-        {/* The default view sorts by scrapedAt, so it leads with whatever was
-            scraped last. "Ending soon" is the question most buyers actually
-            have: what runs next. */}
-        <button
-          className={`btn ghost sm${sort === "soon" ? " on" : ""}`}
-          onClick={() => {
-            setSort(sort === "soon" ? "scrapedAt" : "soon");
-            setDir("asc");
-            setPage(1);
-          }}
-          aria-pressed={sort === "soon"}
-          title="Upcoming auctions, soonest first"
-        >
-          Ending soon
-        </button>
-
-        {/* Save / recall filter sets. Same serializer as the table and export. */}
-        {savingName === null ? (
-          <button
-            className="btn ghost sm"
-            onClick={() => setSavingName("")}
-            disabled={activeCount === 0 && !debouncedQ}
-            title={
-              activeCount === 0 && !debouncedQ
-                ? "Set a filter or search first"
-                : "Save these filters"
-            }
+            aria-pressed={sort === "soon"}
+            title="Upcoming auctions, soonest first"
           >
-            <IconStar size={14} />
-            Save search
+            <Clock size={13.5} />
+            Ending soon
           </button>
-        ) : (
-          <span className="savebar">
-            <input
-              className="input sm"
-              autoFocus
-              placeholder="Name this search"
-              value={savingName}
-              maxLength={80}
-              onChange={(e) => setSavingName(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void saveSearch();
-                if (e.key === "Escape") setSavingName(null);
-              }}
-            />
-            <button className="btn sm" onClick={() => void saveSearch()}>
-              Save
-            </button>
-            <button className="btn ghost sm" onClick={() => setSavingName(null)}>
-              Cancel
-            </button>
-          </span>
-        )}
-      </div>
 
-      {saved.length > 0 && (
-        <div className="savedbar" aria-label="Saved searches">
-          <span className="faint" style={{ fontSize: 11 }}>
-            Saved
-          </span>
-          {saved.map((sv) => (
-            <span key={sv.id} className="pill">
-              <button
-                className="pillmain"
-                onClick={() => applySearch(sv.filters)}
-                title="Apply these filters"
-              >
-                {sv.name}
+          {savingName === null ? (
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => setSavingName("")}
+              disabled={activeCount === 0 && !debouncedQ}
+              title={
+                activeCount === 0 && !debouncedQ
+                  ? "Set a filter or search first"
+                  : "Save these filters"
+              }
+            >
+              <IconStar size={13.5} />
+              Save search
+            </button>
+          ) : (
+            <span className="savebar">
+              <input
+                className="input sm"
+                autoFocus
+                placeholder="Name this search"
+                value={savingName}
+                maxLength={80}
+                onChange={(e) => setSavingName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void saveSearch();
+                  if (e.key === "Escape") setSavingName(null);
+                }}
+              />
+              <button type="button" className="btn primary sm" onClick={() => void saveSearch()}>
+                Save
               </button>
-              <button
-                className={`pillx${sv.alertsOn ? " on" : ""}`}
-                onClick={() => void toggleSearchAlerts(sv.id, !sv.alertsOn)}
-                aria-pressed={Boolean(sv.alertsOn)}
-                aria-label={`${sv.alertsOn ? "Disable" : "Enable"} alerts for ${sv.name}`}
-                title={sv.alertsOn ? "Alerts on" : "Alerts off"}
-              >
-                <IconBell size={11} />
-              </button>
-              <button
-                className="pillx"
-                onClick={() => void deleteSearch(sv.id)}
-                aria-label={`Delete saved search ${sv.name}`}
-                title="Delete"
-              >
-                <IconX size={11} />
+              <button type="button" className="btn ghost sm" onClick={() => setSavingName(null)}>
+                Cancel
               </button>
             </span>
-          ))}
+          )}
+
+          <a className="btn sm" href={exportHref} download>
+            <IconDownload size={13.5} />
+            Export CSV
+          </a>
         </div>
-      )}
+      </PageHeader>
 
       <div className="content">
-        <div className="catalog">
+        {/* Unified Vercel Geist Search & Controls Toolbar */}
+        <div className="mb-4 flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            className={`btn sm ${facetsOpen ? "" : "primary"}`}
+            onClick={() => setFacetsOpen((v) => !v)}
+            aria-expanded={facetsOpen}
+          >
+            <Filter size={13.5} />
+            Filters
+            {activeCount > 0 && (
+              <span className="rounded-full bg-[var(--surface-3)] px-1.5 font-mono text-[10.5px] text-[var(--fg)]">
+                {activeCount}
+              </span>
+            )}
+          </button>
+
+          <div className="search min-w-[220px] flex-1 max-w-md">
+            <IconSearch size={14} />
+            <input
+              ref={searchRef}
+              placeholder="Search lot #, VIN, make, model…"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              aria-label="Search lots"
+              title="Search (press /)"
+              style={{ paddingRight: q ? 34 : 38 }}
+            />
+            {q ? (
+              <button
+                type="button"
+                className="btn ghost icon"
+                style={{
+                  position: "absolute",
+                  right: 3,
+                  width: 26,
+                  minHeight: 26,
+                }}
+                onClick={() => setQ("")}
+                aria-label="Clear search"
+              >
+                <IconX size={13} />
+              </button>
+            ) : (
+              <span className="pointer-events-none absolute right-2.5 hidden sm:inline">
+                <Kbd>/</Kbd>
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 rounded-md border border-[var(--line-strong)] bg-[var(--surface-1)] px-2.5 h-[36px]">
+            <GeistSwitch
+              checked={enrichedOnly}
+              onCheckedChange={(checked) => {
+                setEnrichedOnly(checked);
+                setPage(1);
+              }}
+              aria-label="Enriched only"
+            />
+            <span className="text-[12.5px] text-[var(--fg-muted)] whitespace-nowrap">
+              Enriched only
+            </span>
+          </div>
+
+          <div className="spacer hidden lg:block" />
+
+          <div className="flex items-center gap-2">
+            {viewMode === "table" && (
+              <GeistPopover
+                trigger={
+                  <button type="button" className="btn sm">
+                    <Columns3 size={13.5} />
+                    View
+                  </button>
+                }
+              >
+                <div className="space-y-2 p-1">
+                  <div className="flex items-center justify-between border-b border-[var(--line)] pb-2">
+                    <span className="text-[12px] font-medium text-[var(--fg)]">Compact rows</span>
+                    <GeistSwitch checked={dense} onCheckedChange={setDense} aria-label="Compact rows" />
+                  </div>
+                  <div className="pt-0.5 text-[10.5px] font-medium uppercase tracking-wider text-[var(--fg-faint)]">
+                    Columns
+                  </div>
+                  <div className="space-y-1.5">
+                    {COLS.filter((c) => c.key !== "make" && c.key !== "compare").map((c) => (
+                      <div key={c.key} className="flex items-center justify-between text-[12.5px]">
+                        <span className="text-[var(--fg-muted)]">{c.label}</span>
+                        <GeistSwitch
+                          checked={!hiddenCols[c.key]}
+                          onCheckedChange={() => toggleCol(c.key)}
+                          aria-label={`Toggle ${c.label} column`}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="border-t border-[var(--line)] pt-2 font-mono text-[10.5px] text-[var(--fg-faint)]">
+                    Keys: j / k / Enter to inspect
+                  </div>
+                </div>
+              </GeistPopover>
+            )}
+
+            <div className="inline-flex items-center rounded-md border border-[var(--line-strong)] bg-[var(--bg)] p-0.5">
+              <button
+                type="button"
+                className={`inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                  viewMode === "table"
+                    ? "bg-[var(--surface-2)] text-[var(--fg)]"
+                    : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                }`}
+                onClick={() => setViewMode("table")}
+                aria-pressed={viewMode === "table"}
+              >
+                <Table2 size={13} />
+                Table
+              </button>
+              <button
+                type="button"
+                className={`inline-flex items-center gap-1.5 rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                  viewMode === "grid"
+                    ? "bg-[var(--surface-2)] text-[var(--fg)]"
+                    : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                }`}
+                onClick={() => setViewMode("grid")}
+                aria-pressed={viewMode === "grid"}
+              >
+                <LayoutGrid size={13} />
+                Grid
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {saved.length > 0 && (
+          <div className="mb-3 flex flex-wrap items-center gap-1.5" aria-label="Saved searches">
+            <span className="mr-1 font-mono text-[11px] uppercase tracking-wider text-[var(--fg-faint)]">
+              Saved
+            </span>
+            {saved.map((sv) => (
+              <span key={sv.id} className="pill">
+                <button
+                  type="button"
+                  className="pillmain"
+                  onClick={() => applySearch(sv.filters)}
+                  title="Apply these filters"
+                >
+                  {sv.name}
+                </button>
+                <button
+                  type="button"
+                  className={`pillx${sv.alertsOn ? " on" : ""}`}
+                  onClick={() => void toggleSearchAlerts(sv.id, !sv.alertsOn)}
+                  aria-pressed={Boolean(sv.alertsOn)}
+                  aria-label={`${sv.alertsOn ? "Disable" : "Enable"} alerts for ${sv.name}`}
+                  title={sv.alertsOn ? "Alerts on" : "Alerts off"}
+                >
+                  <IconBell size={11} />
+                </button>
+                <button
+                  type="button"
+                  className="pillx"
+                  onClick={() => void deleteSearch(sv.id)}
+                  aria-label={`Delete saved search ${sv.name}`}
+                  title="Delete"
+                >
+                  <IconX size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {chips.length > 0 && (
+          <div className="chips">
+            {chips.map((c, i) => (
+              <span className="chip" key={i}>
+                <span title={c.label}>{c.label}</span>
+                <button type="button" onClick={c.onRemove} aria-label={`Remove ${c.label}`}>
+                  <IconX size={11} />
+                </button>
+              </span>
+            ))}
+            <button type="button" className="linkbtn" onClick={clearAll}>
+              Clear all
+            </button>
+          </div>
+        )}
+
+        <div
+          className="catalog"
+          style={facetsOpen ? undefined : { gridTemplateColumns: "minmax(0, 1fr)" }}
+        >
+          {facetsOpen && (
           <aside className="facets" aria-label="Filters">
             <div className="facets-head">
               <strong>Filters</strong>
@@ -768,25 +888,21 @@ export default function CatalogPage() {
               )}
               <div style={{ flex: 1 }} />
               {activeCount > 0 && (
-                <button className="linkbtn" onClick={clearAll}>
-                  Clear all
+                <button type="button" className="linkbtn" onClick={clearAll}>
+                  Clear
                 </button>
               )}
               <button
-                className="facet-toggle linkbtn"
-                onClick={() => setFacetsOpen((v) => !v)}
-                aria-expanded={facetsOpen}
-                aria-controls="facets-body"
+                type="button"
+                className="linkbtn"
+                onClick={() => setFacetsOpen(false)}
+                aria-label="Hide filters"
               >
-                {facetsOpen ? "Hide" : "Show"}
+                <IconX size={13} />
               </button>
             </div>
 
-            <div
-              className="facets-body"
-              id="facets-body"
-              data-open={facetsOpen ? "true" : "false"}
-            >
+            <div className="facets-body" id="facets-body" data-open="true">
               <section>
                 <div className="facet-title">
                   Mileage
@@ -1036,98 +1152,35 @@ export default function CatalogPage() {
               })}
             </div>
           </aside>
+          )}
 
           <main style={{ minWidth: 0 }}>
-            <div className="resultbar">
-              <span>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
+              <span className="text-[var(--fg-muted)]">
                 {loading ? (
-                  <span className="faint">Loading…</span>
+                  "Updating results…"
                 ) : (
                   <>
-                    <span className="count">{fmtInt(total)}</span>{" "}
-                    <span className="muted">
-                      {total === 1 ? "lot" : "lots"}
-                      {activeCount > 0 && " matching"}
-                    </span>
+                    Showing <strong className="num text-[var(--fg)]">{fmtInt(start)}–{fmtInt(end)}</strong> of{" "}
+                    <strong className="num text-[var(--fg)]">{fmtInt(total)}</strong>{" "}
+                    {total === 1 ? "lot" : "lots"}
                   </>
                 )}
               </span>
-              <div className="spacer" />
-              <div className="inline-flex items-center gap-2 mr-2">
-                {viewMode === "table" && (
-                  <GeistPopover
-                    trigger={
-                      <button type="button" className="btn sm">
-                        <SlidersHorizontal size={13} />
-                        View
-                      </button>
-                    }
-                  >
-                    <div className="space-y-2 p-1">
-                      <div className="flex items-center justify-between border-b border-[var(--line)] pb-2">
-                        <span className="text-[12px] font-medium text-[var(--fg)]">Compact rows</span>
-                        <GeistSwitch checked={dense} onCheckedChange={setDense} aria-label="Compact rows" />
-                      </div>
-                      <div className="pt-0.5 text-[10.5px] font-medium uppercase tracking-wider text-[var(--fg-faint)]">
-                        Columns
-                      </div>
-                      <div className="space-y-1.5">
-                        {COLS.filter((c) => c.key !== "lotNumber" && c.key !== "make").map((c) => (
-                          <div key={c.key} className="flex items-center justify-between text-[12.5px]">
-                            <span className="text-[var(--fg-muted)]">{c.label || "Thumbnail"}</span>
-                            <GeistSwitch
-                              checked={!hiddenCols[c.key]}
-                              onCheckedChange={() => toggleCol(c.key)}
-                              aria-label={`Toggle ${c.label || "Thumbnail"} column`}
-                            />
-                          </div>
-                        ))}
-                      </div>
-                      <div className="border-t border-[var(--line)] pt-2 font-mono text-[10.5px] text-[var(--fg-faint)]">
-                        Tip: press j / k / Enter to browse
-                      </div>
-                    </div>
-                  </GeistPopover>
-                )}
-                <div className="inline-flex items-center rounded-md border border-[var(--line-strong)] bg-[var(--bg)] p-0.5">
-                  <button
-                    type="button"
-                    className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
-                      viewMode === "table"
-                        ? "bg-[var(--surface-2)] text-[var(--fg)]"
-                        : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
-                    }`}
-                    onClick={() => setViewMode("table")}
-                    aria-pressed={viewMode === "table"}
-                  >
-                    Table
-                  </button>
-                  <button
-                    type="button"
-                    className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
-                      viewMode === "grid"
-                        ? "bg-[var(--surface-2)] text-[var(--fg)]"
-                        : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
-                    }`}
-                    onClick={() => setViewMode("grid")}
-                    aria-pressed={viewMode === "grid"}
-                  >
-                    Photo Grid
-                  </button>
-                </div>
-              </div>
-              <div className="pager" style={{ margin: 0 }}>
+              <div className="flex items-center gap-1.5">
                 <button
+                  type="button"
                   className="btn sm"
                   disabled={page <= 1 || loading}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
                 >
                   Prev
                 </button>
-                <span className="range-text">
-                  {fmtInt(start)}–{fmtInt(end)}
+                <span className="px-1.5 font-mono text-[11.5px] text-[var(--fg-faint)]">
+                  {page} / {pages}
                 </span>
                 <button
+                  type="button"
                   className="btn sm"
                   disabled={page >= pages || loading}
                   onClick={() => setPage((p) => p + 1)}
@@ -1136,19 +1189,6 @@ export default function CatalogPage() {
                 </button>
               </div>
             </div>
-
-            {chips.length > 0 && (
-              <div className="chips">
-                {chips.map((c, i) => (
-                  <span className="chip" key={i}>
-                    <span title={c.label}>{c.label}</span>
-                    <button onClick={c.onRemove} aria-label={`Remove ${c.label}`}>
-                      <IconX size={11} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
 
             {err && (
               <div style={{ marginBottom: 12 }}>
@@ -1189,51 +1229,62 @@ export default function CatalogPage() {
                             // eslint-disable-next-line @next/next/no-img-element
                             <img src={imgUrl} alt={title} loading="lazy" />
                           ) : (
-                            <div style={{ display: "grid", placeItems: "center", height: "100%" }} className="faint">
+                            <div className="grid h-full place-items-center text-[12px] text-[var(--fg-faint)]">
                               No photo
                             </div>
                           )}
                           <div className="lot-card-badges">
-                            {cd && <span className={`badge ${cd.tone}`}>{cd.label}</span>}
-                            {Number(r.buyNow) > 0 && <span className="badge good">Buy Now {money(r.buyNow)}</span>}
-                            {r.lotNumber.startsWith("iaai-") && <span className="badge warn">IAAI</span>}
+                            {cd && (
+                              <span className="rounded-full bg-black/80 px-2.5 py-0.5 font-mono text-[11px] font-medium text-white backdrop-blur-sm">
+                                {cd.label}
+                              </span>
+                            )}
+                            {Number(r.buyNow) > 0 && (
+                              <span className="rounded-full bg-emerald-500/90 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-black">
+                                Buy Now {money(r.buyNow)}
+                              </span>
+                            )}
+                            {r.lotNumber.startsWith("iaai-") && (
+                              <span className="rounded-full bg-amber-400/90 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-black">
+                                IAAI
+                              </span>
+                            )}
                           </div>
                         </div>
                         <div className="lot-card-body">
                           <div className="lot-card-title" onClick={() => openLot(r.lotNumber)}>
                             {title}
                           </div>
-                          <div className="muted" style={{ fontSize: 12 }}>
+                          <div className="muted text-[12px]">
                             <span className="mono">#{r.lotNumber}</span> · {orDash(r.damage)} · {orDash(r.yardState)}
                             {r.odometerMiles !== null ? ` · ${fmtInt(r.odometerMiles)} mi` : ""}
                           </div>
                           <div className="lot-card-prices">
                             <div>
-                              <div className="faint" style={{ fontSize: 10.5 }}>Current bid</div>
-                              <div className="num" style={{ fontWeight: 650 }}>{money(r.currentBid)}</div>
+                              <div className="text-[10.5px] text-[var(--fg-faint)]">Current bid</div>
+                              <div className="num text-[13.5px] font-semibold">{money(r.currentBid)}</div>
                             </div>
                             <div>
-                              <div className="faint" style={{ fontSize: 10.5 }}>Retail ACV</div>
-                              <div className="num muted" style={{ fontWeight: 600 }}>{money(r.retailValue)}</div>
+                              <div className="text-[10.5px] text-[var(--fg-faint)]">Retail ACV</div>
+                              <div className="num muted text-[13.5px] font-medium">{money(r.retailValue)}</div>
                             </div>
                           </div>
                           <div className="lot-card-foot">
                             <button
                               type="button"
-                              className="btn primary sm"
-                              style={{ flex: 1 }}
+                              className="btn primary sm flex-1"
                               onClick={() => openLot(r.lotNumber)}
                             >
                               Inspect &amp; AI
                             </button>
                             <button
                               type="button"
-                              className={`btn sm ${compared ? "" : "ghost"}`}
+                              className={`btn sm ${compared ? "primary" : ""}`}
                               onClick={() => toggleCompare(r)}
                               disabled={!compared && compareList.length >= 3}
                               title="Compare up to 3 lots side-by-side"
                             >
-                              {compared ? "✓ Compare" : "+ Compare"}
+                              {compared ? "✓ Added" : "Compare"}
                             </button>
                           </div>
                         </div>
@@ -1251,32 +1302,34 @@ export default function CatalogPage() {
                       {visibleCols.map((c) => (
                         <th
                           key={c.key}
-                          className="sortable"
-                          onClick={() => clickSort(c.key)}
+                          className={c.sortable ? "sortable" : undefined}
+                          onClick={c.sortable ? () => clickSort(c.key) : undefined}
                           aria-sort={
-                            sort === c.key
-                              ? dir === "asc"
-                                ? "ascending"
-                                : "descending"
-                              : "none"
+                            !c.sortable
+                              ? undefined
+                              : sort === c.key
+                                ? dir === "asc"
+                                  ? "ascending"
+                                  : "descending"
+                                : "none"
                           }
-                          style={{ width: c.width }}
-                          title={`Sort by ${c.label}`}
+                          style={{ width: c.width, textAlign: c.num ? "right" : undefined }}
+                          title={c.sortable ? `Sort by ${c.label}` : undefined}
                         >
-                          <span className={c.num ? "right" : undefined}>
-                            {c.label}
-                          </span>
-                          <span className="sort-ind" aria-hidden="true">
-                            {sort === c.key ? (
-                              dir === "asc" ? (
-                                <IconArrowUp size={11} />
+                          <span>{c.label}</span>
+                          {c.sortable && (
+                            <span className="sort-ind" aria-hidden="true">
+                              {sort === c.key ? (
+                                dir === "asc" ? (
+                                  <IconArrowUp size={11} />
+                                ) : (
+                                  <IconArrowDown size={11} />
+                                )
                               ) : (
                                 <IconArrowDown size={11} />
-                              )
-                            ) : (
-                              <IconArrowDown size={11} />
-                            )}
-                          </span>
+                              )}
+                            </span>
+                          )}
                         </th>
                       ))}
                     </tr>
@@ -1285,94 +1338,143 @@ export default function CatalogPage() {
                     {loading && !rows.length && (
                       <SkeletonRows rows={10} cols={visibleCols.length} />
                     )}
-                    {rows.map((r, rowIdx) => (
-                      <tr
-                        key={r.lotNumber}
-                        className={`clickable${focusIdx === rowIdx ? " bg-[var(--surface-2)]" : ""}`}
-                        tabIndex={0}
-                        onMouseEnter={() => setFocusIdx(rowIdx)}
-                        onClick={() => openLot(r.lotNumber)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            openLot(r.lotNumber);
-                          }
-                        }}
-                      >
-                        {!hiddenCols.thumb && (
-                          <td style={dense ? { paddingBlock: 4 } : undefined}>
-                            <Thumb
-                              images={r.images}
-                              alt={[r.year, r.make, r.model].filter(Boolean).join(" ")}
-                            />
-                          </td>
-                        )}
-                        <td className="mono" style={dense ? { paddingBlock: 5 } : undefined}>
-                          {r.lotNumber}
-                        </td>
-                        {!hiddenCols.auctionDate && (
-                          <td className={r.auctionDate ? undefined : "cell-empty"} style={dense ? { paddingBlock: 5 } : undefined}>
-                            {orDash(r.auctionDate)}
-                          </td>
-                        )}
-                        {!hiddenCols.year && (
-                          <td className={r.year ? undefined : "cell-empty"} style={dense ? { paddingBlock: 5 } : undefined}>
-                            {orDash(r.year)}
-                          </td>
-                        )}
-                        <td className={r.make ? undefined : "cell-empty"} style={dense ? { paddingBlock: 5 } : undefined}>
-                          {orDash(r.make)}
-                        </td>
-                        {!hiddenCols.model && (
-                          <td className={r.model ? undefined : "cell-empty"} style={dense ? { paddingBlock: 5 } : undefined}>
-                            {orDash(r.model)}
-                          </td>
-                        )}
-                        {!hiddenCols.damage && (
-                          <td className={r.damage ? undefined : "cell-empty"} style={dense ? { paddingBlock: 5 } : undefined}>
-                            {orDash(r.damage)}
-                          </td>
-                        )}
-                        {!hiddenCols.odometerMiles && (
+                    {rows.map((r, rowIdx) => {
+                      const title = [r.year, r.make, r.model, r.trim].filter(Boolean).join(" ") || `Lot #${r.lotNumber}`;
+                      const cd = auctionCountdown(r.auctionDate);
+                      const compared = Boolean(compareMap[r.lotNumber]);
+                      const pad = dense ? { paddingBlock: 6 } : undefined;
+                      return (
+                        <tr
+                          key={r.lotNumber}
+                          className={`clickable${focusIdx === rowIdx ? " bg-[var(--surface-2)]" : ""}`}
+                          tabIndex={0}
+                          onMouseEnter={() => setFocusIdx(rowIdx)}
+                          onClick={() => openLot(r.lotNumber)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              openLot(r.lotNumber);
+                            }
+                          }}
+                        >
                           <td
-                            className={r.odometerMiles === null ? "cell-empty" : undefined}
-                            style={{ textAlign: "right", ...(dense ? { paddingBlock: 5 } : {}) }}
-                            title={r.odometer ?? undefined}
+                            style={{ width: 40, ...(pad ?? {}) }}
+                            onClick={(e) => e.stopPropagation()}
                           >
-                            {r.odometerMiles !== null
-                              ? fmtInt(r.odometerMiles)
-                              : (r.odometer ?? "—")}
+                            <button
+                              type="button"
+                              onClick={() => toggleCompare(r)}
+                              disabled={!compared && compareList.length >= 3}
+                              aria-pressed={compared}
+                              aria-label={compared ? `Remove ${r.lotNumber} from compare` : `Compare ${r.lotNumber}`}
+                              title={compared ? "Selected for compare" : "Add to side-by-side compare"}
+                              className={`flex h-4 w-4 items-center justify-center rounded-[4px] border transition-colors cursor-pointer disabled:opacity-35 ${
+                                compared
+                                  ? "border-[var(--fg)] bg-[var(--fg)] text-[var(--bg)]"
+                                  : "border-[var(--line-strong)] bg-transparent hover:border-[var(--fg-muted)]"
+                              }`}
+                            >
+                              {compared && <IconCheck size={11} />}
+                            </button>
                           </td>
-                        )}
-                        {!hiddenCols.currentBid && (
-                          <td style={{ textAlign: "right", ...(dense ? { paddingBlock: 5 } : {}) }}>
-                            {r.currentBid === null ? (
-                              <span className="cell-empty">—</span>
-                            ) : (
-                              money(r.currentBid)
-                            )}
-                            {Number(r.buyNow) > 0 && (
-                              <span
-                                className="buynow-badge"
-                                title={`Buy Now ${money(r.buyNow)}`}
-                              >
-                                BN
-                              </span>
-                            )}
+
+                          <td style={{ whiteSpace: "normal", minWidth: 240, ...(pad ?? {}) }}>
+                            <div className="flex items-center gap-3">
+                              <Thumb images={r.images} alt={title} />
+                              <div className="min-w-0">
+                                <div className="truncate font-medium text-[var(--fg)]">
+                                  {title}
+                                </div>
+                                <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] text-[var(--fg-faint)]">
+                                  <span>#{r.lotNumber}</span>
+                                  {r.lotNumber.startsWith("iaai-") && (
+                                    <span className="rounded bg-[var(--warn-weak)] px-1 text-[10px] text-[var(--warn)]">
+                                      IAAI
+                                    </span>
+                                  )}
+                                  {r.detailEnriched === 1 && (
+                                    <span className="rounded bg-[var(--surface-2)] px-1 text-[10px] text-[var(--fg-muted)]">
+                                      enriched
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
                           </td>
-                        )}
-                        {!hiddenCols.retailValue && (
-                          <td style={{ textAlign: "right", ...(dense ? { paddingBlock: 5 } : {}) }} className="muted">
-                            {money(r.retailValue)}
-                          </td>
-                        )}
-                        {!hiddenCols.yardState && (
-                          <td className={r.yardState ? undefined : "cell-empty"} style={dense ? { paddingBlock: 5 } : undefined}>
-                            {orDash(r.yardState)}
-                          </td>
-                        )}
-                      </tr>
-                    ))}
+
+                          {!hiddenCols.auctionDate && (
+                            <td style={pad}>
+                              <div className="flex flex-col items-start gap-0.5">
+                                <span className={r.auctionDate ? "mono text-[12px]" : "cell-empty"}>
+                                  {r.auctionDate ? day(r.auctionDate) : "—"}
+                                </span>
+                                {cd && (
+                                  <span className={`badge ${cd.tone}`} style={{ fontSize: 10, padding: "0 6px" }}>
+                                    {cd.label}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                          )}
+
+                          {!hiddenCols.damage && (
+                            <td
+                              className={r.damage ? "muted" : "cell-empty"}
+                              style={{ maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis", ...(pad ?? {}) }}
+                              title={r.damage ?? undefined}
+                            >
+                              {orDash(r.damage)}
+                            </td>
+                          )}
+
+                          {!hiddenCols.odometerMiles && (
+                            <td
+                              className={r.odometerMiles === null ? "cell-empty" : "num mono muted"}
+                              style={{ textAlign: "right", ...(pad ?? {}) }}
+                              title={r.odometer ?? undefined}
+                            >
+                              {r.odometerMiles !== null
+                                ? fmtInt(r.odometerMiles)
+                                : (r.odometer ?? "—")}
+                            </td>
+                          )}
+
+                          {!hiddenCols.currentBid && (
+                            <td style={{ textAlign: "right", ...(pad ?? {}) }} className="num mono">
+                              {r.currentBid === null ? (
+                                <span className="cell-empty">—</span>
+                              ) : (
+                                <span className="font-semibold text-[var(--fg)]">{money(r.currentBid)}</span>
+                              )}
+                              {Number(r.buyNow) > 0 && (
+                                <span
+                                  className="buynow-badge"
+                                  title={`Buy Now ${money(r.buyNow)}`}
+                                >
+                                  BN
+                                </span>
+                              )}
+                            </td>
+                          )}
+
+                          {!hiddenCols.retailValue && (
+                            <td style={{ textAlign: "right", ...(pad ?? {}) }} className="num mono muted">
+                              {money(r.retailValue)}
+                            </td>
+                          )}
+
+                          {!hiddenCols.yardState && (
+                            <td className={r.yardState ? "mono" : "cell-empty"} style={pad}>
+                              {r.yardState ? (
+                                <span className="badge neutral plain">{r.yardState}</span>
+                              ) : (
+                                "—"
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
 
@@ -1564,6 +1666,7 @@ function LotDrawer({
         );
         if (!r.ok) throw new Error("Could not unwatch");
         onWatchChange(false);
+        toast.success(`Removed #${lotNumber} from Watchlist`);
       } else {
         const r = await fetch("/api/watches", {
           method: "POST",
@@ -1575,6 +1678,7 @@ function LotDrawer({
           throw new Error(j.error ?? "Could not watch");
         }
         onWatchChange(true);
+        toast.success(`Added #${lotNumber} to Watchlist`);
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : "error");
@@ -1684,17 +1788,17 @@ function LotDrawer({
                 Copart
               </a>
             )}
-            <button
-              type="button"
-              className="btn ghost sm"
-              onClick={() => {
-                void navigator.clipboard?.writeText(
-                  `${window.location.origin}/lots?lot=${encodeURIComponent(lotNumber)}`
-                );
-              }}
+            <GeistCopyButton
+              value={
+                typeof window !== "undefined"
+                  ? `${window.location.origin}/lots?lot=${encodeURIComponent(lotNumber)}`
+                  : `/lots?lot=${encodeURIComponent(lotNumber)}`
+              }
+              label="Lot link copied"
+              className="ghost"
             >
               Copy link
-            </button>
+            </GeistCopyButton>
           </div>
 
           <div className="drawer-tabs" role="tablist" aria-label="Lot inspector views">
