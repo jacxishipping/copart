@@ -12,6 +12,8 @@ import {
   IconStar,
   IconX,
 } from "@/components/icons";
+import { SlidersHorizontal } from "lucide-react";
+import { GeistPopover, GeistSwitch } from "@/components/geist/controls";
 import { Alert, Drawer, EmptyState, SkeletonRows } from "@/components/ui";
 import { ago, fmtInt, money, orDash, stamp } from "@/lib/format";
 import { FACET_FIELDS } from "@/lib/lot-fields";
@@ -157,8 +159,46 @@ export default function CatalogPage() {
   const [err, setErr] = useState<string | null>(null);
   const [selLot, setSelLot] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<"table" | "grid">("table");
+  const [dense, setDense] = useState(false);
+  const [hiddenCols, setHiddenCols] = useState<Record<string, boolean>>({});
+  const [focusIdx, setFocusIdx] = useState<number>(-1);
   const [compareMap, setCompareMap] = useState<Record<string, Row>>({});
   const [compareOpen, setCompareOpen] = useState(false);
+
+  const visibleCols = useMemo(
+    () => COLS.filter((c) => !hiddenCols[c.key]),
+    [hiddenCols]
+  );
+
+  function toggleCol(key: string) {
+    setHiddenCols((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
+
+  // Power-user j/k/Enter keyboard navigation through table rows
+  useEffect(() => {
+    setFocusIdx(-1);
+  }, [rows]);
+
+  useEffect(() => {
+    if (viewMode !== "table" || selLot || compareOpen) return;
+    function onKey(e: KeyboardEvent) {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "j") {
+        e.preventDefault();
+        setFocusIdx((i) => Math.min(rows.length - 1, i + 1));
+      } else if (e.key === "k") {
+        e.preventDefault();
+        setFocusIdx((i) => Math.max(0, i - 1));
+      } else if (e.key === "Enter" && focusIdx >= 0 && rows[focusIdx]) {
+        e.preventDefault();
+        setSelLot(rows[focusIdx].lotNumber);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [viewMode, rows, focusIdx, selLot, compareOpen]);
 
   const compareList = useMemo(() => Object.values(compareMap), [compareMap]);
 
@@ -1013,31 +1053,68 @@ export default function CatalogPage() {
                 )}
               </span>
               <div className="spacer" />
-              <div className="inline-flex items-center rounded-md border border-[var(--line-strong)] bg-[var(--bg)] p-0.5 mr-2">
-                <button
-                  type="button"
-                  className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
-                    viewMode === "table"
-                      ? "bg-[var(--surface-2)] text-[var(--fg)]"
-                      : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
-                  }`}
-                  onClick={() => setViewMode("table")}
-                  aria-pressed={viewMode === "table"}
-                >
-                  Table
-                </button>
-                <button
-                  type="button"
-                  className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
-                    viewMode === "grid"
-                      ? "bg-[var(--surface-2)] text-[var(--fg)]"
-                      : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
-                  }`}
-                  onClick={() => setViewMode("grid")}
-                  aria-pressed={viewMode === "grid"}
-                >
-                  Photo Grid
-                </button>
+              <div className="inline-flex items-center gap-2 mr-2">
+                {viewMode === "table" && (
+                  <GeistPopover
+                    trigger={
+                      <button type="button" className="btn sm">
+                        <SlidersHorizontal size={13} />
+                        View
+                      </button>
+                    }
+                  >
+                    <div className="space-y-2 p-1">
+                      <div className="flex items-center justify-between border-b border-[var(--line)] pb-2">
+                        <span className="text-[12px] font-medium text-[var(--fg)]">Compact rows</span>
+                        <GeistSwitch checked={dense} onCheckedChange={setDense} aria-label="Compact rows" />
+                      </div>
+                      <div className="pt-0.5 text-[10.5px] font-medium uppercase tracking-wider text-[var(--fg-faint)]">
+                        Columns
+                      </div>
+                      <div className="space-y-1.5">
+                        {COLS.filter((c) => c.key !== "lotNumber" && c.key !== "make").map((c) => (
+                          <div key={c.key} className="flex items-center justify-between text-[12.5px]">
+                            <span className="text-[var(--fg-muted)]">{c.label || "Thumbnail"}</span>
+                            <GeistSwitch
+                              checked={!hiddenCols[c.key]}
+                              onCheckedChange={() => toggleCol(c.key)}
+                              aria-label={`Toggle ${c.label || "Thumbnail"} column`}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                      <div className="border-t border-[var(--line)] pt-2 font-mono text-[10.5px] text-[var(--fg-faint)]">
+                        Tip: press j / k / Enter to browse
+                      </div>
+                    </div>
+                  </GeistPopover>
+                )}
+                <div className="inline-flex items-center rounded-md border border-[var(--line-strong)] bg-[var(--bg)] p-0.5">
+                  <button
+                    type="button"
+                    className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                      viewMode === "table"
+                        ? "bg-[var(--surface-2)] text-[var(--fg)]"
+                        : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                    }`}
+                    onClick={() => setViewMode("table")}
+                    aria-pressed={viewMode === "table"}
+                  >
+                    Table
+                  </button>
+                  <button
+                    type="button"
+                    className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                      viewMode === "grid"
+                        ? "bg-[var(--surface-2)] text-[var(--fg)]"
+                        : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                    }`}
+                    onClick={() => setViewMode("grid")}
+                    aria-pressed={viewMode === "grid"}
+                  >
+                    Photo Grid
+                  </button>
+                </div>
               </div>
               <div className="pager" style={{ margin: 0 }}>
                 <button
@@ -1168,10 +1245,10 @@ export default function CatalogPage() {
             ) : (
             <div className="tablecard">
               <div className="tablescroll">
-                <table>
+                <table className={dense ? "text-[12px]" : undefined}>
                   <thead>
                     <tr>
-                      {COLS.map((c) => (
+                      {visibleCols.map((c) => (
                         <th
                           key={c.key}
                           className="sortable"
@@ -1206,13 +1283,14 @@ export default function CatalogPage() {
                   </thead>
                   <tbody>
                     {loading && !rows.length && (
-                      <SkeletonRows rows={10} cols={COLS.length} />
+                      <SkeletonRows rows={10} cols={visibleCols.length} />
                     )}
-                    {rows.map((r) => (
+                    {rows.map((r, rowIdx) => (
                       <tr
                         key={r.lotNumber}
-                        className="clickable"
+                        className={`clickable${focusIdx === rowIdx ? " bg-[var(--surface-2)]" : ""}`}
                         tabIndex={0}
+                        onMouseEnter={() => setFocusIdx(rowIdx)}
                         onClick={() => openLot(r.lotNumber)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" || e.key === " ") {
@@ -1221,61 +1299,78 @@ export default function CatalogPage() {
                           }
                         }}
                       >
-                        <td>
-                          <Thumb
-                            images={r.images}
-                            alt={[r.year, r.make, r.model].filter(Boolean).join(" ")}
-                          />
+                        {!hiddenCols.thumb && (
+                          <td style={dense ? { paddingBlock: 4 } : undefined}>
+                            <Thumb
+                              images={r.images}
+                              alt={[r.year, r.make, r.model].filter(Boolean).join(" ")}
+                            />
+                          </td>
+                        )}
+                        <td className="mono" style={dense ? { paddingBlock: 5 } : undefined}>
+                          {r.lotNumber}
                         </td>
-                        <td className="mono">{r.lotNumber}</td>
-                        <td className={r.auctionDate ? undefined : "cell-empty"}>
-                          {orDash(r.auctionDate)}
-                        </td>
-                        <td className={r.year ? undefined : "cell-empty"}>
-                          {orDash(r.year)}
-                        </td>
-                        <td className={r.make ? undefined : "cell-empty"}>
+                        {!hiddenCols.auctionDate && (
+                          <td className={r.auctionDate ? undefined : "cell-empty"} style={dense ? { paddingBlock: 5 } : undefined}>
+                            {orDash(r.auctionDate)}
+                          </td>
+                        )}
+                        {!hiddenCols.year && (
+                          <td className={r.year ? undefined : "cell-empty"} style={dense ? { paddingBlock: 5 } : undefined}>
+                            {orDash(r.year)}
+                          </td>
+                        )}
+                        <td className={r.make ? undefined : "cell-empty"} style={dense ? { paddingBlock: 5 } : undefined}>
                           {orDash(r.make)}
                         </td>
-                        <td className={r.model ? undefined : "cell-empty"}>
-                          {orDash(r.model)}
-                        </td>
-                        <td className={r.damage ? undefined : "cell-empty"}>
-                          {orDash(r.damage)}
-                        </td>
-                        <td
-                          className={r.odometerMiles === null ? "cell-empty" : undefined}
-                          style={{ textAlign: "right" }}
-                          title={r.odometer ?? undefined}
-                        >
-                          {r.odometerMiles !== null
-                            ? fmtInt(r.odometerMiles)
-                            : (r.odometer ?? "—")}
-                        </td>
-                        <td style={{ textAlign: "right" }}>
-                          {r.currentBid === null ? (
-                            <span className="cell-empty">—</span>
-                          ) : (
-                            money(r.currentBid)
-                          )}
-                          {/* Only 5.8% of lots have a Buy Now price, so a
-                              column of dashes would be noise. A badge marks
-                              the ones you can actually buy outright. */}
-                          {Number(r.buyNow) > 0 && (
-                            <span
-                              className="buynow-badge"
-                              title={`Buy Now ${money(r.buyNow)}`}
-                            >
-                              BN
-                            </span>
-                          )}
-                        </td>
-                        <td style={{ textAlign: "right" }} className="muted">
-                          {money(r.retailValue)}
-                        </td>
-                        <td className={r.yardState ? undefined : "cell-empty"}>
-                          {orDash(r.yardState)}
-                        </td>
+                        {!hiddenCols.model && (
+                          <td className={r.model ? undefined : "cell-empty"} style={dense ? { paddingBlock: 5 } : undefined}>
+                            {orDash(r.model)}
+                          </td>
+                        )}
+                        {!hiddenCols.damage && (
+                          <td className={r.damage ? undefined : "cell-empty"} style={dense ? { paddingBlock: 5 } : undefined}>
+                            {orDash(r.damage)}
+                          </td>
+                        )}
+                        {!hiddenCols.odometerMiles && (
+                          <td
+                            className={r.odometerMiles === null ? "cell-empty" : undefined}
+                            style={{ textAlign: "right", ...(dense ? { paddingBlock: 5 } : {}) }}
+                            title={r.odometer ?? undefined}
+                          >
+                            {r.odometerMiles !== null
+                              ? fmtInt(r.odometerMiles)
+                              : (r.odometer ?? "—")}
+                          </td>
+                        )}
+                        {!hiddenCols.currentBid && (
+                          <td style={{ textAlign: "right", ...(dense ? { paddingBlock: 5 } : {}) }}>
+                            {r.currentBid === null ? (
+                              <span className="cell-empty">—</span>
+                            ) : (
+                              money(r.currentBid)
+                            )}
+                            {Number(r.buyNow) > 0 && (
+                              <span
+                                className="buynow-badge"
+                                title={`Buy Now ${money(r.buyNow)}`}
+                              >
+                                BN
+                              </span>
+                            )}
+                          </td>
+                        )}
+                        {!hiddenCols.retailValue && (
+                          <td style={{ textAlign: "right", ...(dense ? { paddingBlock: 5 } : {}) }} className="muted">
+                            {money(r.retailValue)}
+                          </td>
+                        )}
+                        {!hiddenCols.yardState && (
+                          <td className={r.yardState ? undefined : "cell-empty"} style={dense ? { paddingBlock: 5 } : undefined}>
+                            {orDash(r.yardState)}
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>

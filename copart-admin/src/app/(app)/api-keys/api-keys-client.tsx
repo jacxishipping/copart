@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { GeistCopyButton } from "@/components/geist/controls";
 import { PageHeader } from "@/components/shell";
 import { Alert, Toast, useToast } from "@/components/ui";
 import { orDash, stamp } from "@/lib/format";
@@ -247,12 +248,13 @@ export function ApiKeysClient({
               >
                 {createdSecret.rawKey}
               </code>
-              <button
-                className="btn primary sm"
-                onClick={() => copyToken(createdSecret.rawKey)}
+              <GeistCopyButton
+                value={createdSecret.rawKey}
+                label="API key copied to clipboard"
+                className="primary"
               >
                 Copy key
-              </button>
+              </GeistCopyButton>
             </div>
           </div>
         )}

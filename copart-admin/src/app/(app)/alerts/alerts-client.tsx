@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { PageHeader } from "@/components/shell";
-import { Alert, Toast, useToast } from "@/components/ui";
+import { EmptyState, Toast, useToast } from "@/components/ui";
 import { IconBell, IconCheck } from "@/components/icons";
 
 type Row = {
@@ -16,18 +17,14 @@ type Row = {
   createdAt: string;
 };
 
-/**
- * Alert history.
- *
- * Without this the alert rows were write-only: the worker produced them and
- * nothing in the UI ever showed one. The values here come from the enrichment
- * pass, so the counter is also how you tell whether delivery is working.
- */
+type FilterTab = "all" | "queued" | "sent" | "failed";
+
 export function AlertsPage() {
   const { toast, show } = useToast();
   const [rows, setRows] = useState<Row[] | null>(null);
   const [unsent, setUnsent] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
+  const [filter, setFilter] = useState<FilterTab>("all");
 
   const load = useCallback(async () => {
     try {
@@ -44,7 +41,6 @@ export function AlertsPage() {
 
   useEffect(() => {
     void load();
-    // `show` is a new closure every render; adding it would refetch forever.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -74,108 +70,128 @@ export function AlertsPage() {
     }
   }
 
+  const filtered = useMemo(() => {
+    const list = rows ?? [];
+    if (filter === "queued") return list.filter((r) => !r.sentAt && !r.error);
+    if (filter === "sent") return list.filter((r) => Boolean(r.sentAt) && !r.error);
+    if (filter === "failed") return list.filter((r) => Boolean(r.error));
+    return list;
+  }, [rows, filter]);
+
   const when = (s: string) => new Date(s).toLocaleString();
 
   return (
     <>
       <PageHeader
         title="Alerts"
-        sub="Watched lots at or under target, and saved searches that gained matches. Evaluated after every scrape."
-      />
+        sub="Watched lots at or below target price and saved search matches"
+      >
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => void act("read")}
+            disabled={busy !== null || unsent === 0}
+          >
+            <IconCheck size={14} />
+            Mark all read{unsent > 0 ? ` (${unsent})` : ""}
+          </button>
+          <button
+            type="button"
+            className="btn primary sm"
+            onClick={() => void act("run")}
+            disabled={busy !== null}
+          >
+            <IconBell size={14} />
+            {busy === "run" ? "Checking…" : "Check now"}
+          </button>
+        </div>
+      </PageHeader>
+
       <div className="content">
-        <section className="card">
-          <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
-            <button
-              className="btn"
-              onClick={() => void act("run")}
-              disabled={busy !== null}
-            >
-              <IconBell size={15} />
-              {busy === "run" ? "Checking…" : "Check now"}
-            </button>
-            <button
-              className="btn ghost"
-              onClick={() => void act("read")}
-              disabled={busy !== null || unsent === 0}
-              title={
-                unsent === 0
-                  ? "Nothing unseen"
-                  : `Mark ${unsent} unseen alert${unsent === 1 ? "" : "s"} as read`
-              }
-            >
-              <IconCheck size={15} />
-              Mark all read
-            </button>
-            <div className="spacer" style={{ flex: 1 }} />
-            {unsent > 0 && (
-              <span className="badge warn">{unsent} unseen</span>
-            )}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex items-center rounded-md border border-[var(--line-strong)] bg-[var(--bg)] p-0.5">
+            {(
+              [
+                ["all", "All"],
+                ["queued", "Queued"],
+                ["sent", "Sent"],
+                ["failed", "Failed"],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setFilter(id)}
+                className={`rounded-[5px] px-3 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                  filter === id
+                    ? "bg-[var(--surface-2)] text-[var(--fg)]"
+                    : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
+          <Link href="/settings" className="text-[12.5px] text-[var(--fg-muted)] hover:text-[var(--fg)]">
+            Configure webhook / delivery targets →
+          </Link>
+        </div>
 
-          <p className="card-sub" style={{ marginTop: 10 }}>
-            Delivery targets live in Settings. Without one, alerts are recorded
-            here and stay queued rather than being lost.
-          </p>
-        </section>
-
-        <section className="card">
+        <div className="tablecard">
           {rows === null ? (
-            <p className="faint">Loading…</p>
-          ) : rows.length === 0 ? (
-            <Alert tone="ok">
-              No alerts yet. Add a target price on a watched lot, or turn on the
-              bell for a saved search, then press Check now.
-            </Alert>
+            <div className="space-y-3 p-4">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <div key={i} className="sk w-70" style={{ height: 14 }} />
+              ))}
+            </div>
+          ) : filtered.length === 0 ? (
+            <EmptyState
+              title="No alerts to display"
+              hint="Add a target price on a watched lot or enable the bell on a saved search, then press Check now."
+            />
           ) : (
-            <div className="tablecard">
-              <div className="tablescroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>When</th>
-                      <th>Kind</th>
-                      <th>Alert</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((r) => (
-                      <tr key={r.id}>
-                        <td className="faint" style={{ whiteSpace: "nowrap" }}>
-                          {when(r.createdAt)}
-                        </td>
-                        <td>
-                          <span className="badge neutral">
-                            {r.kind === "watch_target" ? "watch" : "search"}
+            <div className="tablescroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th style={{ width: 170 }}>When</th>
+                    <th style={{ width: 100 }}>Kind</th>
+                    <th>Alert</th>
+                    <th style={{ width: 110 }}>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((r) => (
+                    <tr key={r.id}>
+                      <td className="faint mono text-[12px]">{when(r.createdAt)}</td>
+                      <td>
+                        <span className="badge neutral">
+                          {r.kind === "watch_target" ? "watch" : "search"}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="cellmain">{r.title}</div>
+                        {r.body && <div className="cellsub">{r.body}</div>}
+                      </td>
+                      <td>
+                        {r.error ? (
+                          <span className="badge bad" title={r.error}>
+                            failed
                           </span>
-                        </td>
-                        <td>
-                          <div>{r.title}</div>
-                          {r.body && (
-                            <div className="faint" style={{ fontSize: 11 }}>
-                              {r.body}
-                            </div>
-                          )}
-                        </td>
-                        <td style={{ whiteSpace: "nowrap" }}>
-                          {r.error ? (
-                            <span className="badge bad" title={r.error}>
-                              failed
-                            </span>
-                          ) : r.sentAt ? (
-                            <span className="badge good">sent</span>
-                          ) : (
-                            <span className="badge warn">queued</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                        ) : r.sentAt ? (
+                          <span className="badge good">sent</span>
+                        ) : (
+                          <span className="badge warn">queued</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
-        </section>
+        </div>
       </div>
       <Toast toast={toast} />
     </>

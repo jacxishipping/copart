@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Bell, CalendarClock, Globe, SlidersHorizontal } from "lucide-react";
+import { GeistSwitch } from "@/components/geist/controls";
 import { PageHeader } from "@/components/shell";
 import { Alert, Toast, useToast } from "@/components/ui";
 import { IconCheck } from "@/components/icons";
@@ -337,35 +338,41 @@ export default function SettingsClient({
                       ))}
                     </div>
 
-                    <label className="checkrow">
-                      <input
-                        type="checkbox"
-                        checked={skipExistingLots}
-                        disabled={!isAdmin}
-                        onChange={(e) => setSkipExistingLots(e.target.checked)}
-                      />
-                      <span>
-                        Skip already-fetched lots (except enrichment)
-                        <em className="field-hint">
-                          During catalog crawls, skip lots already stored in Postgres/SQLite and fast-skip fully crawled yards. Enrichment still runs on un-enriched lots.
-                        </em>
-                      </span>
-                    </label>
+                    <div className="mt-3 space-y-2.5">
+                      <div className="flex items-center justify-between gap-4 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-4 py-3">
+                        <div>
+                          <div className="text-[13px] font-medium text-[var(--fg)]">
+                            Skip already-fetched lots (except enrichment)
+                          </div>
+                          <div className="mt-0.5 text-[12px] text-[var(--fg-faint)]">
+                            During catalog crawls, skip lots already stored in Postgres/SQLite and fast-skip fully crawled yards. Enrichment still runs on un-enriched lots.
+                          </div>
+                        </div>
+                        <GeistSwitch
+                          checked={skipExistingLots}
+                          disabled={!isAdmin}
+                          onCheckedChange={setSkipExistingLots}
+                          aria-label="Skip already-fetched lots"
+                        />
+                      </div>
 
-                    <label className="checkrow">
-                      <input
-                        type="checkbox"
-                        checked={imageDownload}
-                        disabled={!isAdmin}
-                        onChange={(e) => setImageDownload(e.target.checked)}
-                      />
-                      <span>
-                        Download lot images to local worker disk
-                        <em className="field-hint">
-                          Large — several GB on a full crawl. Prefer Cloudflare R2 archiving instead.
-                        </em>
-                      </span>
-                    </label>
+                      <div className="flex items-center justify-between gap-4 rounded-lg border border-[var(--line)] bg-[var(--bg)] px-4 py-3">
+                        <div>
+                          <div className="text-[13px] font-medium text-[var(--fg)]">
+                            Download lot images to local worker disk
+                          </div>
+                          <div className="mt-0.5 text-[12px] text-[var(--fg-faint)]">
+                            Large — several GB on a full crawl. Prefer Cloudflare R2 archiving instead.
+                          </div>
+                        </div>
+                        <GeistSwitch
+                          checked={imageDownload}
+                          disabled={!isAdmin}
+                          onCheckedChange={setImageDownload}
+                          aria-label="Download lot images"
+                        />
+                      </div>
+                    </div>
 
                     <div className="v-card-footer">
                       <span>Applied automatically on the next worker job run.</span>
@@ -577,17 +584,19 @@ export default function SettingsClient({
                                     />
                                   </td>
                                   <td>
-                                    <label className="switch">
-                                      <input
-                                        type="checkbox"
+                                    <div className="flex items-center gap-2.5">
+                                      <GeistSwitch
                                         checked={j.enabled}
                                         disabled={!isAdmin || savingJob === j.name}
-                                        onChange={(e) =>
-                                          void saveJob(j, { enabled: e.target.checked })
+                                        onCheckedChange={(checked) =>
+                                          void saveJob(j, { enabled: checked })
                                         }
+                                        aria-label={`Enable ${j.label} schedule`}
                                       />
-                                      <span>{j.enabled ? "On" : "Off"}</span>
-                                    </label>
+                                      <span className="font-mono text-[12px] text-[var(--fg-muted)]">
+                                        {j.enabled ? "On" : "Off"}
+                                      </span>
+                                    </div>
                                   </td>
                                   <td className="faint text-[12px]">
                                     {j.lastRunAt ? new Date(j.lastRunAt).toLocaleString() : "never"}

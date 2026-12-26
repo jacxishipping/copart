@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { getPrincipal, atLeast } from "@/lib/auth";
+import { PageHeader } from "@/components/shell";
 import { UsersPage } from "./users-client";
 
 export const dynamic = "force-dynamic";
@@ -7,13 +8,10 @@ export const dynamic = "force-dynamic";
 export default async function Page() {
   const p = await getPrincipal();
   if (!p) redirect("/");
-  // Only admins may view user management at all.
   if (!atLeast(p.role, "admin")) {
     return (
       <>
-        <div className="topbar">
-          <h1>Users</h1>
-        </div>
+        <PageHeader title="Users" sub="Role-based access control" />
         <div className="content">
           <div className="card">
             <p style={{ margin: 0 }}>

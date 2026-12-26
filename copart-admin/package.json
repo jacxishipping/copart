@@ -16,6 +16,9 @@
   },
   "dependencies": {
     "@prisma/client": "6.2.1",
+    "@radix-ui/react-popover": "^1.5.0",
+    "@radix-ui/react-switch": "^1.4.7",
+    "@radix-ui/react-tooltip": "^1.5.2",
     "bcryptjs": "2.4.3",
     "better-sqlite3": "^11.8.1",
     "bullmq": "^6.9.1",

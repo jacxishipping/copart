@@ -1,8 +1,10 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/shell";
-import { Alert, Drawer, EmptyState, SkeletonRows, Toast, useToast } from "@/components/ui";
+import { Alert, Drawer, EmptyState, Toast, useToast } from "@/components/ui";
 import { ago, duration, fmtInt, stamp, tone } from "@/lib/format";
+import { Terminal } from "lucide-react";
+import { StatusDot } from "@/components/geist/primitives";
 import { IconPlay } from "@/components/icons";
 
 type Run = {
@@ -372,66 +374,107 @@ export default function JobsPage() {
           })}
         </div>
 
-        <div className="row" style={{ marginBottom: 10 }}>
-          <strong style={{ fontSize: 13 }}>Run history</strong>
-          <span className="badge neutral plain">{runs.length}</span>
+        <div className="mb-3 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <h2 className="text-[14px] font-semibold tracking-[-0.015em]">Run History</h2>
+            <span className="badge neutral plain">{runs.length}</span>
+          </div>
+          <span className="font-mono text-[11.5px] text-[var(--fg-faint)]">
+            Click any run to stream live logs
+          </span>
         </div>
 
         <div className="tablecard">
-          <div className="tablescroll" style={{ maxHeight: "calc(100vh - 400px)" }}>
-            <table>
-              <thead>
-                <tr>
-                  <th>Job</th>
-                  <th>Status</th>
-                  <th>Trigger</th>
-                  <th>By</th>
-                  <th>Started</th>
-                  <th className="right">Duration</th>
-                  <th className="right">Lots</th>
-                  <th style={{ width: 60 }} />
-                </tr>
-              </thead>
-              <tbody>
-                {!loaded && <SkeletonRows rows={6} cols={8} />}
-                {loaded && runs.length === 0 && (
-                  <tr>
-                    <td colSpan={8} style={{ padding: 0 }}>
-                      <EmptyState
-                        title="No runs yet"
-                        hint="Start a crawl above. Runs appear here within a few seconds."
-                      />
-                    </td>
-                  </tr>
-                )}
-                {runs.map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.jobName}</td>
-                    <td>
-                      <span className={"badge " + tone(r.status)}>{r.status}</span>
-                    </td>
-                    <td className="muted">{r.trigger}</td>
-                    <td className="muted" title={r.user?.email ?? "system"}>
-                      {r.user?.email ?? "system"}
-                    </td>
-                    <td className="muted">{stamp(r.startedAt)}</td>
-                    <td className="right muted">
-                      {duration(r.startedAt, r.finishedAt)}
-                    </td>
-                    <td className="right muted">{fmtInt(r.lotsWritten)}</td>
-                    <td>
+          {!loaded ? (
+            <div className="space-y-3 p-4">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <div key={i} className="sk w-70" style={{ height: 18 }} />
+              ))}
+            </div>
+          ) : runs.length === 0 ? (
+            <EmptyState
+              title="No runs yet"
+              hint="Start a crawl above. Runs appear here within a few seconds."
+            />
+          ) : (
+            <div>
+              {runs.map((r) => {
+                const isActive = r.status === "running" || r.status === "queued";
+                const dotTone =
+                  r.status === "succeeded" || r.status === "completed"
+                    ? "ok"
+                    : r.status === "failed" || r.status === "cancelled"
+                      ? "err"
+                      : "warn";
+                return (
+                  <div
+                    key={r.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setOpenRun(r.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setOpenRun(r.id);
+                      }
+                    }}
+                    className="v-deploy-row clickable"
+                  >
+                    <div className="flex min-w-0 items-center gap-3.5">
+                      <StatusDot tone={dotTone} pulse={isActive} />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[13.5px] font-semibold text-[var(--fg)]">
+                            {r.jobName}
+                          </span>
+                          <span className={"badge " + tone(r.status)}>{r.status}</span>
+                          <span className="badge neutral plain mono">{r.trigger}</span>
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[11.5px] text-[var(--fg-faint)]">
+                          #{r.id.slice(-8)} · {r.user?.email ?? "system"} · {stamp(r.startedAt)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-4">
+                      <div className="hidden text-right sm:block">
+                        <div className="font-mono text-[12.5px] font-medium text-[var(--fg)]">
+                          {fmtInt(r.lotsWritten)} lots
+                        </div>
+                        <div className="font-mono text-[11px] text-[var(--fg-faint)]">
+                          {duration(r.startedAt, r.finishedAt)}
+                        </div>
+                      </div>
+                      {isActive && (
+                        <button
+                          type="button"
+                          className="btn danger sm"
+                          disabled={busy !== null}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void cancel(r.id);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      )}
                       <button
+                        type="button"
                         className="btn sm"
-                        onClick={() => setOpenRun(r.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenRun(r.id);
+                        }}
                       >
-                        Log
+                        <Terminal size={13} />
+                        Logs
                       </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <p className="faint" style={{ fontSize: 11.5, marginTop: 14 }}>
