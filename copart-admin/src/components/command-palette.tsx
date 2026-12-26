@@ -1,70 +1,62 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { IconSearch, IconX } from "@/components/icons";
+import { ArrowRight, Car, Search, Sparkles } from "lucide-react";
+import { IconX } from "@/components/icons";
+import { Kbd } from "@/components/geist/primitives";
 import { money } from "@/lib/format";
 
-type QuickPage = {
-  href: string;
-  label: string;
-  hint: string;
+type SuggestLot = {
+  lotNumber: string;
+  year: string | null;
+  make: string | null;
+  model: string | null;
+  yardState: string | null;
+  currentBid: number | null;
+  damage: string | null;
+  source?: string | null;
 };
-
-const QUICK_PAGES: QuickPage[] = [
-  { href: "/dashboard", label: "Overview", hint: "Catalog & live system health" },
-  { href: "/lots", label: "Catalog", hint: "Search 97k+ vehicles (grid & table)" },
-  { href: "/deals", label: "Deals Finder", hint: "Top undervalued lots ranked by score" },
-  { href: "/watchlist", label: "Watchlist", hint: "Tracked lots & target bids" },
-  { href: "/alerts", label: "Alerts", hint: "Saved search notifications" },
-  { href: "/jobs", label: "Jobs", hint: "Crawler, sharded BullMQ, sniper & live SSE logs" },
-  { href: "/api-keys", label: "API Keys", hint: "Keys, scopes, rate limits & usage" },
-  { href: "/docs", label: "API Docs", hint: "Interactive OpenAPI 3.1 playground" },
-  { href: "/api/graphql", label: "GraphQL", hint: "Interactive GraphiQL explorer" },
-  { href: "/settings", label: "Settings", hint: "Proxies, throttling, skip-existing & schedules" },
-];
 
 type SuggestResponse = {
   data?: {
-    suggestions?: {
-      makes?: Array<{ value: string; count: number }>;
-      models?: Array<{ value: string; count: number }>;
-      states?: Array<{ value: string; count: number }>;
-    };
-    lots?: Array<{
-      lotNumber: string;
-      label: string;
-      damage: string | null;
-      yardState: string | null;
-      currentBid: number | null;
-      retailValue: number | null;
-      vin: string | null;
-    }>;
-  };
-  meta?: {
     engine?: string;
-    processingTimeMs?: number;
-    estimatedTotalHits?: number;
+    lots?: SuggestLot[];
+    makes?: string[];
   };
 };
 
-type ActionItem = {
-  id: string;
-  group: "Lots" | "Makes" | "Pages";
-  title: string;
-  sub?: string;
-  right?: string;
-  href: string;
-};
+const QUICK_PAGES = [
+  { label: "Overview", sub: "Live health, Recharts analytics & SSE feed", href: "/dashboard" },
+  { label: "Deals Finder", sub: "AI-scored undervalued vehicles & equity", href: "/deals" },
+  { label: "Catalog", sub: "Browse, filter, grid view & compare lots", href: "/lots" },
+  { label: "Watchlist", sub: "Tracked lots & price targets", href: "/watchlist" },
+  { label: "Alerts & Saved Searches", sub: "Alert triggers & webhook rules", href: "/alerts" },
+  { label: "Scraper Jobs", sub: "Deployments, shards & live log stream", href: "/jobs" },
+  { label: "API Keys", sub: "Generate keys & monitor quotas", href: "/api-keys" },
+  { label: "Settings", sub: "Workers, proxies, Browserless & cron", href: "/settings" },
+  { label: "API Docs", sub: "OpenAPI 3.1 interactive reference", href: "/docs" },
+  { label: "GraphQL Playground", sub: "Explore /api/graphql schema", href: "/api/graphql" },
+];
 
 export function CommandPalette() {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [lots, setLots] = useState<SuggestLot[]>([]);
+  const [makes, setMakes] = useState<string[]>([]);
+  const [engine, setEngine] = useState<string>("");
   const [loading, setLoading] = useState(false);
-  const [suggest, setSuggest] = useState<SuggestResponse | null>(null);
-  const [activeIdx, setActiveIdx] = useState(0);
+  const [selected, setSelected] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const close = useCallback(() => {
+    setOpen(false);
+    setQuery("");
+    setLots([]);
+    setMakes([]);
+    setSelected(0);
+  }, []);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -88,189 +80,234 @@ export function CommandPalette() {
 
   useEffect(() => {
     if (!open) return;
-    setActiveIdx(0);
-    setTimeout(() => inputRef.current?.focus(), 10);
+    const t = setTimeout(() => inputRef.current?.focus(), 20);
+    return () => clearTimeout(t);
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
-    const trimmed = query.trim();
-    if (!trimmed) {
-      setSuggest(null);
+    const q = query.trim();
+    if (q.length < 2) {
+      setLots([]);
+      setMakes([]);
+      setEngine("");
       setLoading(false);
       return;
     }
-    let alive = true;
+    const ctrl = new AbortController();
+    setLoading(true);
     const timer = setTimeout(async () => {
-      setLoading(true);
       try {
-        const r = await fetch(
-          `/api/v1/search/suggest?q=${encodeURIComponent(trimmed)}&limit=7`,
-          { cache: "no-store" }
+        const res = await fetch(
+          `/api/v1/search/suggest?q=${encodeURIComponent(q)}&limit=8`,
+          { signal: ctrl.signal }
         );
-        if (!r.ok) return;
-        const j = (await r.json()) as SuggestResponse;
-        if (alive) {
-          setSuggest(j);
-          setActiveIdx(0);
-        }
+        if (!res.ok) return;
+        const json = (await res.json()) as SuggestResponse;
+        setLots(json.data?.lots ?? []);
+        setMakes(json.data?.makes ?? []);
+        setEngine(json.data?.engine ?? "");
+        setSelected(0);
       } catch {
-        /* ignore transient cancel */
+        // aborted
       } finally {
-        if (alive) setLoading(false);
+        setLoading(false);
       }
-    }, 130);
+    }, 120);
+
     return () => {
-      alive = false;
       clearTimeout(timer);
+      ctrl.abort();
     };
   }, [open, query]);
 
-  const items = useMemo<ActionItem[]>(() => {
-    const out: ActionItem[] = [];
-    const qLower = query.trim().toLowerCase();
+  const filteredPages = query.trim()
+    ? QUICK_PAGES.filter((p) =>
+        `${p.label} ${p.sub}`.toLowerCase().includes(query.trim().toLowerCase())
+      )
+    : QUICK_PAGES;
 
-    for (const lot of suggest?.data?.lots ?? []) {
-      out.push({
-        id: `lot:${lot.lotNumber}`,
-        group: "Lots",
-        title: lot.label || `Lot ${lot.lotNumber}`,
-        sub: `#${lot.lotNumber}${lot.damage ? ` · ${lot.damage}` : ""}${lot.yardState ? ` · ${lot.yardState}` : ""}`,
-        right: lot.currentBid ? money(lot.currentBid) : undefined,
-        href: `/lots?lot=${encodeURIComponent(lot.lotNumber)}`,
-      });
+  type Item =
+    | { kind: "lot"; lot: SuggestLot }
+    | { kind: "make"; make: string }
+    | { kind: "page"; label: string; sub: string; href: string };
+
+  const items: Item[] = [
+    ...lots.map((lot): Item => ({ kind: "lot", lot })),
+    ...makes.slice(0, 4).map((make): Item => ({ kind: "make", make })),
+    ...filteredPages.map((p): Item => ({ kind: "page", ...p })),
+  ];
+
+  function activate(item: Item) {
+    close();
+    if (item.kind === "lot") {
+      router.push(`/lots?q=${encodeURIComponent(item.lot.lotNumber)}`);
+    } else if (item.kind === "make") {
+      router.push(`/lots?make=${encodeURIComponent(item.make)}`);
+    } else {
+      router.push(item.href);
     }
+  }
 
-    if (qLower) {
-      for (const mk of (suggest?.data?.suggestions?.makes ?? []).slice(0, 4)) {
-        out.push({
-          id: `make:${mk.value}`,
-          group: "Makes",
-          title: mk.value,
-          sub: `${mk.count.toLocaleString()} matching lots`,
-          href: `/lots?make=${encodeURIComponent(mk.value)}`,
-        });
-      }
+  function onInputKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setSelected((i) => Math.min(Math.max(items.length - 1, 0), i + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setSelected((i) => Math.max(0, i - 1));
+    } else if (e.key === "Enter" && items[selected]) {
+      e.preventDefault();
+      activate(items[selected]);
     }
-
-    const matchingPages = QUICK_PAGES.filter(
-      (p) =>
-        !qLower ||
-        p.label.toLowerCase().includes(qLower) ||
-        p.hint.toLowerCase().includes(qLower)
-    );
-    for (const p of matchingPages.slice(0, qLower ? 4 : 8)) {
-      out.push({
-        id: `page:${p.href}`,
-        group: "Pages",
-        title: p.label,
-        sub: p.hint,
-        href: p.href,
-      });
-    }
-
-    return out;
-  }, [query, suggest]);
-
-  const selectItem = useCallback(
-    (item: ActionItem) => {
-      setOpen(false);
-      setQuery("");
-      if (item.href.startsWith("/api/")) {
-        window.open(item.href, "_blank", "noopener,noreferrer");
-      } else {
-        router.push(item.href);
-      }
-    },
-    [router]
-  );
+  }
 
   if (!open) return null;
 
+  let idx = -1;
+
   return (
-    <div
-      className="cmdk-backdrop"
-      role="presentation"
-      onClick={() => setOpen(false)}
-    >
+    <div className="cmdk-backdrop" onClick={close}>
       <div
         className="cmdk-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="Quick search"
+        aria-label="Command palette"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="cmdk-input-row">
-          <IconSearch size={16} />
+          <Search size={16} strokeWidth={1.7} />
           <input
             ref={inputRef}
             className="cmdk-input"
-            placeholder="Search lots, VIN, make/model (typo-tolerant), or jump to a page…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "ArrowDown") {
-                e.preventDefault();
-                setActiveIdx((i) => Math.min(Math.max(0, items.length - 1), i + 1));
-              } else if (e.key === "ArrowUp") {
-                e.preventDefault();
-                setActiveIdx((i) => Math.max(0, i - 1));
-              } else if (e.key === "Enter" && items[activeIdx]) {
-                e.preventDefault();
-                selectItem(items[activeIdx]);
-              }
-            }}
+            onKeyDown={onInputKeyDown}
+            placeholder="Search lot #, VIN, make, model, or jump to a page…"
+            aria-label="Search catalog and pages"
           />
-          {loading && <span className="faint" style={{ fontSize: 11 }}>Searching…</span>}
-          <button
-            type="button"
-            className="btn ghost sm"
-            onClick={() => setOpen(false)}
-            aria-label="Close search"
-          >
-            <IconX size={14} />
-          </button>
+          {query && (
+            <button
+              type="button"
+              className="btn ghost icon"
+              onClick={() => setQuery("")}
+              aria-label="Clear search"
+            >
+              <IconX size={14} />
+            </button>
+          )}
+          <Kbd>ESC</Kbd>
         </div>
 
         <div className="cmdk-list">
-          {items.length === 0 ? (
-            <div className="cmdk-empty">
-              No matches for &ldquo;{query}&rdquo;. Try a make, model, VIN, or lot number.
-            </div>
-          ) : (
-            items.map((item, idx) => {
-              const showGroup = idx === 0 || items[idx - 1].group !== item.group;
-              return (
-                <div key={item.id}>
-                  {showGroup && <div className="cmdk-group">{item.group}</div>}
+          {loading && query.trim().length >= 2 && lots.length === 0 && (
+            <div className="cmdk-empty">Searching Meilisearch index…</div>
+          )}
+
+          {lots.length > 0 && (
+            <>
+              <div className="cmdk-group">
+                Vehicles {engine ? `· ${engine}` : ""}
+              </div>
+              {lots.map((lot) => {
+                idx++;
+                const active = idx === selected;
+                const currentIdx = idx;
+                return (
                   <button
+                    key={lot.lotNumber}
                     type="button"
-                    className={`cmdk-item${idx === activeIdx ? " active" : ""}`}
-                    onMouseEnter={() => setActiveIdx(idx)}
-                    onClick={() => selectItem(item)}
+                    className={`cmdk-item${active ? " active" : ""}`}
+                    onMouseEnter={() => setSelected(currentIdx)}
+                    onClick={() => activate({ kind: "lot", lot })}
                   >
-                    <div style={{ minWidth: 0, textAlign: "left" }}>
-                      <div className="cmdk-item-title">{item.title}</div>
-                      {item.sub && <div className="cmdk-item-sub">{item.sub}</div>}
+                    <div className="flex min-w-0 items-center gap-2.5 text-left">
+                      <Car size={14} className="shrink-0 text-[var(--fg-faint)]" />
+                      <div className="min-w-0">
+                        <div className="cmdk-item-title">
+                          {[lot.year, lot.make, lot.model].filter(Boolean).join(" ") ||
+                            `Lot #${lot.lotNumber}`}
+                        </div>
+                        <div className="cmdk-item-sub">
+                          <span className="mono">#{lot.lotNumber}</span>
+                          {lot.yardState ? ` · ${lot.yardState}` : ""}
+                          {lot.damage ? ` · ${lot.damage}` : ""}
+                        </div>
+                      </div>
                     </div>
-                    {item.right && <span className="cmdk-item-right num">{item.right}</span>}
+                    <div className="cmdk-item-right num">
+                      {lot.currentBid != null ? money(lot.currentBid) : "—"}
+                    </div>
                   </button>
-                </div>
-              );
-            })
+                );
+              })}
+            </>
+          )}
+
+          {makes.length > 0 && (
+            <>
+              <div className="cmdk-group">Filter by Make</div>
+              {makes.slice(0, 4).map((make) => {
+                idx++;
+                const active = idx === selected;
+                const currentIdx = idx;
+                return (
+                  <button
+                    key={make}
+                    type="button"
+                    className={`cmdk-item${active ? " active" : ""}`}
+                    onMouseEnter={() => setSelected(currentIdx)}
+                    onClick={() => activate({ kind: "make", make })}
+                  >
+                    <div className="flex items-center gap-2">
+                      <Sparkles size={13.5} className="text-[var(--fg-faint)]" />
+                      <div className="cmdk-item-title">{make}</div>
+                    </div>
+                    <span className="text-[12px] text-[var(--fg-faint)]">Filter catalog →</span>
+                  </button>
+                );
+              })}
+            </>
+          )}
+
+          {filteredPages.length > 0 && (
+            <>
+              <div className="cmdk-group">Navigation</div>
+              {filteredPages.map((p) => {
+                idx++;
+                const active = idx === selected;
+                const currentIdx = idx;
+                return (
+                  <button
+                    key={p.href}
+                    type="button"
+                    className={`cmdk-item${active ? " active" : ""}`}
+                    onMouseEnter={() => setSelected(currentIdx)}
+                    onClick={() => activate({ kind: "page", ...p })}
+                  >
+                    <div className="min-w-0 text-left">
+                      <div className="cmdk-item-title">{p.label}</div>
+                      <div className="cmdk-item-sub">{p.sub}</div>
+                    </div>
+                    <ArrowRight size={13.5} className="shrink-0 text-[var(--fg-faint)]" />
+                  </button>
+                );
+              })}
+            </>
+          )}
+
+          {!loading && items.length === 0 && (
+            <div className="cmdk-empty">No results for “{query}”.</div>
           )}
         </div>
 
         <div className="cmdk-foot">
-          <span>↑↓ navigate · ↵ open · Esc close</span>
-          {suggest?.meta?.engine && (
-            <span className="mono">
-              {suggest.meta.engine}
-              {typeof suggest.meta.processingTimeMs === "number"
-                ? ` · ${suggest.meta.processingTimeMs}ms`
-                : ""}
-            </span>
-          )}
+          <span className="flex items-center gap-1.5">
+            <Kbd>↑</Kbd>
+            <Kbd>↓</Kbd> navigate
+            <Kbd className="ml-1.5">↵</Kbd> open
+          </span>
+          <span className="mono">Meilisearch Instant</span>
         </div>
       </div>
     </div>

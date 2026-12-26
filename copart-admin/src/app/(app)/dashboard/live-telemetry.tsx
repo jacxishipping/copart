@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { Radio } from "lucide-react";
+import { StatusDot } from "@/components/geist/primitives";
 import { fmtInt } from "@/lib/format";
 
 type HealthPayload = {
@@ -55,10 +57,8 @@ function summarizeEvent(type: string, payload: Record<string, unknown>): { summa
   }
 }
 
-export function LiveTelemetry() {
+export function HealthStrip() {
   const [health, setHealth] = useState<HealthPayload | null>(null);
-  const [events, setEvents] = useState<LiveEvent[]>([]);
-  const [streamState, setStreamState] = useState<"connecting" | "live" | "closed">("connecting");
 
   useEffect(() => {
     let alive = true;
@@ -80,6 +80,65 @@ export function LiveTelemetry() {
     };
   }, []);
 
+  return (
+    <div className="health-strip" aria-label="Infrastructure health">
+      <span className="health-pill">
+        <StatusDot tone={health?.db === "connected" ? "ok" : "warn"} />
+        <span className="font-medium">Postgres</span>
+        <span className="muted font-mono text-[11.5px]">{health?.db ?? "checking…"}</span>
+      </span>
+
+      <span className="health-pill">
+        <StatusDot tone={health?.redis?.ok ? "ok" : health?.redis?.configured ? "err" : "warn"} />
+        <span className="font-medium">Redis / BullMQ</span>
+        <span className="muted font-mono text-[11.5px]">
+          {health?.redis?.ok
+            ? `${health.redis.latencyMs ?? 0}ms`
+            : health?.redis?.configured
+              ? "offline"
+              : "fallback"}
+        </span>
+      </span>
+
+      <span className="health-pill">
+        <StatusDot tone={health?.searchEngine?.ok ? "ok" : "err"} />
+        <span className="font-medium">
+          {health?.searchEngine?.engine === "meilisearch" ? "Meilisearch" : "Search"}
+        </span>
+        <span className="muted font-mono text-[11.5px]">
+          {health?.searchEngine?.engine === "meilisearch"
+            ? `${fmtInt(health.searchEngine.documents ?? 0)} docs · ${health.searchEngine.latencyMs ?? 0}ms`
+            : "pg_trgm"}
+        </span>
+      </span>
+
+      <span className="health-pill">
+        <StatusDot tone={health?.storage?.r2Configured ? "ok" : "warn"} />
+        <span className="font-medium">Cloudflare R2</span>
+        <span className="muted font-mono text-[11.5px]">
+          {health?.storage?.r2Configured ? "active" : "off"}
+        </span>
+      </span>
+
+      <span className="health-pill">
+        <StatusDot tone={health?.worker?.online ? "ok" : "err"} pulse={Boolean(health?.worker?.currentJobName)} />
+        <span className="font-medium">Worker</span>
+        <span className="muted font-mono text-[11.5px]">
+          {health?.worker?.online
+            ? health.worker.currentJobName
+              ? `running ${health.worker.currentJobName}`
+              : "online · idle"
+            : "offline"}
+        </span>
+      </span>
+    </div>
+  );
+}
+
+export function LiveEventFeed() {
+  const [events, setEvents] = useState<LiveEvent[]>([]);
+  const [streamState, setStreamState] = useState<"connecting" | "live" | "closed">("connecting");
+
   useEffect(() => {
     if (typeof EventSource === "undefined") return;
     const es = new EventSource("/api/v1/stream");
@@ -88,16 +147,18 @@ export function LiveTelemetry() {
         const parsed = JSON.parse(raw) as { payload?: Record<string, unknown>; ts?: string } & Record<string, unknown>;
         const payload = (parsed.payload && typeof parsed.payload === "object" ? parsed.payload : parsed) as Record<string, unknown>;
         const { summary, lotNumber } = summarizeEvent(type, payload);
-        setEvents((prev) => [
-          {
-            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            type,
-            summary,
-            ts: new Date(parsed.ts || Date.now()).toLocaleTimeString(),
-            lotNumber,
-          },
-          ...prev,
-        ].slice(0, 15));
+        setEvents((prev) =>
+          [
+            {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              type,
+              summary,
+              ts: new Date(parsed.ts || Date.now()).toLocaleTimeString(),
+              lotNumber,
+            },
+            ...prev,
+          ].slice(0, 18)
+        );
       } catch {
         /* ignore malformed frame */
       }
@@ -117,109 +178,63 @@ export function LiveTelemetry() {
   }, []);
 
   return (
-    <div style={{ marginBottom: 16 }}>
-      <div className="health-strip" aria-label="Infrastructure health">
-        <span className="health-pill">
-          <i className={`live-dot ${health?.db === "connected" ? "ok" : "warn"}`} />
-          <strong>Postgres</strong>
-          <span className="muted">{health?.db ?? "checking…"}</span>
-        </span>
-
-        <span className="health-pill">
-          <i className={`live-dot ${health?.redis?.ok ? "ok" : health?.redis?.configured ? "err" : "warn"}`} />
-          <strong>Redis / BullMQ</strong>
-          <span className="muted num">
-            {health?.redis?.ok
-              ? `ok · ${health.redis.latencyMs ?? 0}ms`
-              : health?.redis?.configured
-                ? "offline"
-                : "fallback"}
-          </span>
-        </span>
-
-        <span className="health-pill">
-          <i className={`live-dot ${health?.searchEngine?.ok ? "ok" : "err"}`} />
-          <strong>{health?.searchEngine?.engine === "meilisearch" ? "Meilisearch" : "Search"}</strong>
-          <span className="muted num">
-            {health?.searchEngine?.engine === "meilisearch"
-              ? `${fmtInt(health.searchEngine.documents ?? 0)} docs · ${health.searchEngine.latencyMs ?? 0}ms`
-              : "pg_trgm"}
-          </span>
-        </span>
-
-        <span className="health-pill">
-          <i className={`live-dot ${health?.storage?.r2Configured ? "ok" : "warn"}`} />
-          <strong>Cloudflare R2</strong>
-          <span className="muted">{health?.storage?.r2Configured ? "active" : "off"}</span>
-        </span>
-
-        <span className="health-pill">
-          <i className={`live-dot ${health?.worker?.online ? "ok" : "err"}`} />
-          <strong>Worker</strong>
-          <span className="muted">
-            {health?.worker?.online
-              ? health.worker.currentJobName
-                ? `running ${health.worker.currentJobName}`
-                : "online (idle)"
-              : "offline"}
-          </span>
-        </span>
-      </div>
-
-      <div className="card" style={{ padding: 0 }}>
-        <div
-          className="row"
-          style={{
-            justifyContent: "space-between",
-            padding: "10px 16px",
-            borderBottom: "1px solid var(--line)",
-          }}
-        >
-          <div className="row" style={{ gap: 8 }}>
-            <i className={`live-dot ${streamState === "live" ? "ok" : "warn"}`} />
-            <strong style={{ fontSize: 12.5 }}>Live platform stream (SSE)</strong>
-          </div>
-          <span className="faint mono" style={{ fontSize: 11 }}>
-            /api/v1/stream · {streamState}
-          </span>
+    <div className="card" style={{ padding: 0 }}>
+      <div className="flex items-center justify-between border-b border-[var(--line)] px-4 py-3">
+        <div className="flex items-center gap-2">
+          <StatusDot tone={streamState === "live" ? "ok" : "warn"} pulse={streamState === "live"} />
+          <span className="text-[13.5px] font-semibold tracking-[-0.015em]">Live Event Stream</span>
         </div>
-        {events.length === 0 ? (
-          <div style={{ padding: "12px 16px" }} className="muted">
-            Listening for real-time job, catalog sync, bid tick, and sold events…
-          </div>
-        ) : (
-          <div className="sse-feed">
-            {events.map((ev) => (
-              <div key={ev.id} className="sse-row">
-                <div className="row" style={{ gap: 8, minWidth: 0 }}>
-                  <span
-                    className={`badge ${
-                      ev.type === "lot.sold"
-                        ? "ok"
-                        : ev.type === "bid.updated"
-                          ? "warn"
-                          : "neutral"
-                    }`}
-                  >
-                    {ev.type}
-                  </span>
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {ev.summary}
-                  </span>
-                </div>
-                <div className="row" style={{ gap: 8, flex: "0 0 auto" }}>
-                  {ev.lotNumber && (
-                    <Link href={`/lots?lot=${encodeURIComponent(ev.lotNumber)}`} style={{ fontSize: 11.5 }}>
-                      Inspect
-                    </Link>
-                  )}
-                  <span className="faint mono" style={{ fontSize: 11 }}>{ev.ts}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
+        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--fg-faint)]">
+          <Radio size={12} />
+          SSE · {streamState}
+        </span>
       </div>
+      {events.length === 0 ? (
+        <div className="px-4 py-8 text-center text-[12.5px] text-[var(--fg-muted)]">
+          Listening on <span className="mono">/api/v1/stream</span> for crawl, bid, and sold events…
+        </div>
+      ) : (
+        <div className="sse-feed">
+          {events.map((ev) => (
+            <div key={ev.id} className="sse-row">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span
+                  className={`badge ${
+                    ev.type === "lot.sold"
+                      ? "good"
+                      : ev.type === "bid.updated"
+                        ? "warn"
+                        : ev.type === "catalog.synced"
+                          ? "info"
+                          : "neutral"
+                  }`}
+                >
+                  {ev.type}
+                </span>
+                <span className="truncate text-[12.5px] text-[var(--fg)]">{ev.summary}</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2.5">
+                {ev.lotNumber && (
+                  <Link href={`/lots?q=${encodeURIComponent(ev.lotNumber)}`} className="text-[12px]">
+                    Inspect
+                  </Link>
+                )}
+                <span className="font-mono text-[11px] text-[var(--fg-faint)]">{ev.ts}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Backwards-compatible default composite export. */
+export function LiveTelemetry() {
+  return (
+    <div className="mb-5 space-y-4">
+      <HealthStrip />
+      <LiveEventFeed />
     </div>
   );
 }

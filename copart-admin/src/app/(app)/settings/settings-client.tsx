@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { Bell, CalendarClock, Globe, SlidersHorizontal } from "lucide-react";
 import { PageHeader } from "@/components/shell";
 import { Alert, Toast, useToast } from "@/components/ui";
 import { IconCheck } from "@/components/icons";
@@ -13,6 +14,8 @@ type Job = {
   cron: string | null;
   lastRunAt: string | null;
 };
+
+type SettingsSection = "crawl" | "network" | "delivery" | "schedules";
 
 const NUM_FIELDS = [
   {
@@ -42,6 +45,13 @@ const NUM_FIELDS = [
   },
 ] as const;
 
+const SECTIONS: { id: SettingsSection; label: string; icon: typeof SlidersHorizontal }[] = [
+  { id: "crawl", label: "Crawl & Throttling", icon: SlidersHorizontal },
+  { id: "network", label: "Browser & Proxies", icon: Globe },
+  { id: "delivery", label: "Webhooks & Alerts", icon: Bell },
+  { id: "schedules", label: "Cron Schedules", icon: CalendarClock },
+];
+
 export default function SettingsClient({
   isAdmin,
   jobDefs,
@@ -49,6 +59,7 @@ export default function SettingsClient({
   isAdmin: boolean;
   jobDefs: { name: string; label: string }[];
 }) {
+  const [section, setSection] = useState<SettingsSection>("crawl");
   const [vals, setVals] = useState<Record<string, string>>({});
   const [imageDownload, setImageDownload] = useState(false);
   const [skipExistingLots, setSkipExistingLots] = useState(true);
@@ -101,8 +112,6 @@ export default function SettingsClient({
 
       const jj = await jr.json();
       if (jr.ok) {
-        // Start from every known job, then overlay whatever the DB has, so a
-        // job that has never run still appears with an empty schedule.
         const byName = new Map<string, Job>();
         for (const d of jobDefs) {
           byName.set(d.name, {
@@ -129,8 +138,7 @@ export default function SettingsClient({
     } finally {
       setLoading(false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- show() is a fresh
-    // closure every render; depending on it would reload in an endless loop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jobDefs]);
 
   useEffect(() => {
@@ -261,294 +269,342 @@ export default function SettingsClient({
     <>
       <PageHeader
         title="Settings"
-        sub="Throttling, enrichment budget, and job schedules — applied on the next run"
+        sub="Scraper concurrency, proxy rotation, remote Chromium, alerts, and UTC schedules"
       />
 
       <div className="content">
         {!isAdmin && (
-          <Alert tone="ok">
-            You can view these settings but only an admin can change them.
-          </Alert>
-        )}
-
-        {loading ? (
-          <div className="card" aria-busy="true">
-            <div className="stack">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <span key={i} className="sk w-70" style={{ height: 14 }} />
-              ))}
-            </div>
+          <div className="mb-5">
+            <Alert tone="ok">
+              You have read-only access to settings. Contact an admin to apply changes.
+            </Alert>
           </div>
-        ) : (
-          <>
-            <section className="card">
-              <h2 className="card-title">Scraper</h2>
-              <p className="card-sub">
-                Written to the run config the worker generates before each job.
-              </p>
-
-              <div className="formgrid">
-                {NUM_FIELDS.map((f) => (
-                  <label key={f.key} className="field">
-                    <span className="field-label">{f.label}</span>
-                    <input
-                      className="input"
-                      inputMode="decimal"
-                      value={vals[f.key] ?? ""}
-                      disabled={!isAdmin}
-                      onChange={(e) =>
-                        setVals((c) => ({ ...c, [f.key]: e.target.value }))
-                      }
-                    />
-                    <span className="field-hint">{f.hint}</span>
-                  </label>
-                ))}
-
-                <label className="field">
-                  <span className="field-label">Proxy URL</span>
-                  <div className="row" style={{ gap: 8 }}>
-                    <input
-                      className="input"
-                      style={{ flex: 1 }}
-                      placeholder="http://user:pass@host:port"
-                      value={vals.proxyUrl ?? ""}
-                      disabled={!isAdmin}
-                      onChange={(e) => {
-                        setProxyCheck(null);
-                        setVals((c) => ({ ...c, proxyUrl: e.target.value }));
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      onClick={() => void testProxy()}
-                      disabled={checkingProxy}
-                    >
-                      {checkingProxy ? "Checking…" : "Test proxy"}
-                    </button>
-                  </div>
-                  <span className="field-hint">
-                    Leave blank to use the direct connection (or Proxy Pool below).
-                  </span>
-                  {proxyCheck && (
-                    <div
-                      className="row"
-                      style={{ gap: 8, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}
-                    >
-                      <span
-                        className={`badge ${
-                          proxyCheck.ok
-                            ? "ok"
-                            : proxyCheck.configured
-                              ? "err"
-                              : "warn"
-                        }`}
-                      >
-                        {proxyCheck.ok
-                          ? "Connected"
-                          : proxyCheck.configured
-                            ? "Failed"
-                            : "Not configured"}
-                      </span>
-                      <span className="muted" style={{ fontSize: 12 }}>
-                        {proxyCheck.ok
-                          ? `${proxyCheck.exitIp ? `Exit IP ${proxyCheck.exitIp} · ` : ""}${proxyCheck.latencyMs ?? 0} ms (${proxyCheck.proxy})`
-                          : proxyCheck.error}
-                      </span>
-                    </div>
-                  )}
-                </label>
-
-                <label className="field" style={{ gridColumn: "1 / -1" }}>
-                  <span className="field-label">Proxy pool (one URL per line)</span>
-                  <textarea
-                    className="input mono"
-                    rows={3}
-                    placeholder={"http://user:pass@res1.example.com:8000\nhttp://user:pass@res2.example.com:8000"}
-                    value={vals.proxyPool ?? ""}
-                    disabled={!isAdmin}
-                    onChange={(e) =>
-                      setVals((c) => ({ ...c, proxyPool: e.target.value }))
-                    }
-                    style={{ width: "100%", fontSize: 12.5, padding: 8 }}
-                  />
-                  <span className="field-hint">
-                    Optional rotating proxy list for large crawls. The worker rotates automatically across entries.
-                  </span>
-                </label>
-
-                <label className="field">
-                  <span className="field-label">Browserless URL</span>
-                  <div className="row" style={{ gap: 8 }}>
-                    <input
-                      className="input"
-                      style={{ flex: 1 }}
-                      placeholder="wss://chrome.browserless.io?token=…"
-                      value={vals.browserlessUrl ?? ""}
-                      disabled={!isAdmin}
-                      onChange={(e) => {
-                        setBrowserlessCheck(null);
-                        setVals((c) => ({ ...c, browserlessUrl: e.target.value }));
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      onClick={() => void testBrowserless()}
-                      disabled={checkingBrowserless}
-                    >
-                      {checkingBrowserless ? "Checking…" : "Test connection"}
-                    </button>
-                  </div>
-                  <span className="field-hint">
-                    Remote Chromium endpoint for the scraper. Leave blank to test saved/env URL or use local Chromium.
-                  </span>
-                  {browserlessCheck && (
-                    <div
-                      className="row"
-                      style={{ gap: 8, marginTop: 6, flexWrap: "wrap", alignItems: "center" }}
-                    >
-                      <span
-                        className={`badge ${
-                          browserlessCheck.ok
-                            ? "ok"
-                            : browserlessCheck.configured
-                              ? "err"
-                              : "warn"
-                        }`}
-                      >
-                        {browserlessCheck.ok
-                          ? "Connected"
-                          : browserlessCheck.configured
-                            ? "Failed"
-                            : "Not configured"}
-                      </span>
-                      <span className="muted" style={{ fontSize: 12 }}>
-                        {browserlessCheck.ok
-                          ? `${browserlessCheck.browserVersion ?? "Chromium"} · ${browserlessCheck.latencyMs ?? 0} ms (${browserlessCheck.endpoint})`
-                          : browserlessCheck.error}
-                      </span>
-                    </div>
-                  )}
-                </label>
-              </div>
-
-              <label className="checkrow">
-                <input
-                  type="checkbox"
-                  checked={skipExistingLots}
-                  disabled={!isAdmin}
-                  onChange={(e) => setSkipExistingLots(e.target.checked)}
-                />
-                <span>
-                  Skip already-fetched lots (except enrichment)
-                  <em className="field-hint">
-                    During catalog crawls, skip lots already stored in Postgres/SQLite and fast-skip fully crawled yards. Enrichment still runs on un-enriched lots.
-                  </em>
-                </span>
-              </label>
-
-              <label className="checkrow">
-                <input
-                  type="checkbox"
-                  checked={imageDownload}
-                  disabled={!isAdmin}
-                  onChange={(e) => setImageDownload(e.target.checked)}
-                />
-                <span>
-                  Download lot images
-                  <em className="field-hint">
-                    Stores images on disk. Large — several GB on a full crawl.
-                  </em>
-                </span>
-              </label>
-
-              <div className="actions">
-                <button
-                  type="button"
-                  className="btn primary"
-                  onClick={() => void saveSettings()}
-                  disabled={!isAdmin || savingSettings}
-                >
-                  <IconCheck size={15} />
-                  {savingSettings ? "Saving…" : "Save settings"}
-                </button>
-              </div>
-            </section>
-
-            <DeliveryTargets />
-
-            <section className="card">
-              <h2 className="card-title">Schedule</h2>
-              <p className="card-sub">
-                Five-field cron in UTC. The worker evaluates these every minute.
-              </p>
-
-              {jobs === null || jobs.length === 0 ? (
-                <p className="faint">No jobs registered yet.</p>
-              ) : (
-                <div className="tablecard">
-                  <div className="tablescroll">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Job</th>
-                          <th style={{ width: "200px" }}>Cron (UTC)</th>
-                          <th style={{ width: "110px" }}>Enabled</th>
-                          <th style={{ width: "140px" }}>Last run</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {jobs.map((j) => (
-                          <tr key={j.name}>
-                            <td>
-                              <div className="cellmain">{j.label}</div>
-                              <div className="cellsub mono">{j.name}</div>
-                            </td>
-                            <td>
-                              <input
-                                className="input mono"
-                                placeholder="0 */6 * * *"
-                                value={j.cron ?? ""}
-                                disabled={!isAdmin || savingJob === j.name}
-                                onChange={(e) =>
-                                  setJobs((cur) =>
-                                    (cur ?? []).map((x) =>
-                                      x.name === j.name
-                                        ? { ...x, cron: e.target.value }
-                                        : x
-                                    )
-                                  )
-                                }
-                                onBlur={() => void saveJob(j, {})}
-                              />
-                            </td>
-                            <td>
-                              <label className="switch">
-                                <input
-                                  type="checkbox"
-                                  checked={j.enabled}
-                                  disabled={!isAdmin || savingJob === j.name}
-                                  onChange={(e) =>
-                                    void saveJob(j, { enabled: e.target.checked })
-                                  }
-                                />
-                                <span>{j.enabled ? "On" : "Off"}</span>
-                              </label>
-                            </td>
-                            <td className="faint">
-                              {j.lastRunAt ? new Date(j.lastRunAt).toLocaleString() : "never"}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </section>
-          </>
         )}
+
+        <div className="v-settings-grid">
+          {/* Vercel-style Sticky Left Category Nav */}
+          <aside className="v-settings-nav" aria-label="Settings categories">
+            {SECTIONS.map((s) => {
+              const Icon = s.icon;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setSection(s.id)}
+                  className={`v-settings-link${section === s.id ? " active" : ""}`}
+                >
+                  <Icon size={15} strokeWidth={1.65} />
+                  {s.label}
+                </button>
+              );
+            })}
+          </aside>
+
+          {/* Right Stacked Vercel Settings Cards */}
+          <div className="min-w-0 space-y-5">
+            {loading ? (
+              <div className="card" aria-busy="true">
+                <div className="stack">
+                  {Array.from({ length: 5 }).map((_, i) => (
+                    <span key={i} className="sk w-70" style={{ height: 14 }} />
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <>
+                {section === "crawl" && (
+                  <section className="card">
+                    <h2 className="card-title">Crawl &amp; Throttling</h2>
+                    <p className="card-sub">
+                      Concurrency, request jitter, and incremental deduplication written to the worker run config.
+                    </p>
+
+                    <div className="formgrid">
+                      {NUM_FIELDS.map((f) => (
+                        <label key={f.key} className="field">
+                          <span className="field-label">{f.label}</span>
+                          <input
+                            className="mono"
+                            inputMode="decimal"
+                            value={vals[f.key] ?? ""}
+                            disabled={!isAdmin}
+                            onChange={(e) =>
+                              setVals((c) => ({ ...c, [f.key]: e.target.value }))
+                            }
+                          />
+                          <span className="field-hint">{f.hint}</span>
+                        </label>
+                      ))}
+                    </div>
+
+                    <label className="checkrow">
+                      <input
+                        type="checkbox"
+                        checked={skipExistingLots}
+                        disabled={!isAdmin}
+                        onChange={(e) => setSkipExistingLots(e.target.checked)}
+                      />
+                      <span>
+                        Skip already-fetched lots (except enrichment)
+                        <em className="field-hint">
+                          During catalog crawls, skip lots already stored in Postgres/SQLite and fast-skip fully crawled yards. Enrichment still runs on un-enriched lots.
+                        </em>
+                      </span>
+                    </label>
+
+                    <label className="checkrow">
+                      <input
+                        type="checkbox"
+                        checked={imageDownload}
+                        disabled={!isAdmin}
+                        onChange={(e) => setImageDownload(e.target.checked)}
+                      />
+                      <span>
+                        Download lot images to local worker disk
+                        <em className="field-hint">
+                          Large — several GB on a full crawl. Prefer Cloudflare R2 archiving instead.
+                        </em>
+                      </span>
+                    </label>
+
+                    <div className="v-card-footer">
+                      <span>Applied automatically on the next worker job run.</span>
+                      <button
+                        type="button"
+                        className="btn primary sm"
+                        onClick={() => void saveSettings()}
+                        disabled={!isAdmin || savingSettings}
+                      >
+                        <IconCheck size={14} />
+                        {savingSettings ? "Saving…" : "Save"}
+                      </button>
+                    </div>
+                  </section>
+                )}
+
+                {section === "network" && (
+                  <section className="card">
+                    <h2 className="card-title">Browser &amp; Proxies</h2>
+                    <p className="card-sub">
+                      Configure rotating ISP/residential proxies or a remote Browserless CDP endpoint.
+                    </p>
+
+                    <div className="space-y-4">
+                      <label className="field">
+                        <span className="field-label">Primary Proxy URL</span>
+                        <div className="row" style={{ gap: 8 }}>
+                          <input
+                            className="mono"
+                            style={{ flex: 1 }}
+                            placeholder="http://user:pass@host:port"
+                            value={vals.proxyUrl ?? ""}
+                            disabled={!isAdmin}
+                            onChange={(e) => {
+                              setProxyCheck(null);
+                              setVals((c) => ({ ...c, proxyUrl: e.target.value }));
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="btn sm"
+                            onClick={() => void testProxy()}
+                            disabled={checkingProxy}
+                          >
+                            {checkingProxy ? "Checking…" : "Test proxy"}
+                          </button>
+                        </div>
+                        <span className="field-hint">
+                          Leave blank to use the rotating Proxy Pool below or direct connection.
+                        </span>
+                        {proxyCheck && (
+                          <div className="row mt-2" style={{ gap: 8 }}>
+                            <span
+                              className={`badge ${
+                                proxyCheck.ok
+                                  ? "good"
+                                  : proxyCheck.configured
+                                    ? "bad"
+                                    : "warn"
+                              }`}
+                            >
+                              {proxyCheck.ok
+                                ? "Connected"
+                                : proxyCheck.configured
+                                  ? "Failed"
+                                  : "Not configured"}
+                            </span>
+                            <span className="muted text-[12px]">
+                              {proxyCheck.ok
+                                ? `${proxyCheck.exitIp ? `Exit IP ${proxyCheck.exitIp} · ` : ""}${proxyCheck.latencyMs ?? 0} ms (${proxyCheck.proxy})`
+                                : proxyCheck.error}
+                            </span>
+                          </div>
+                        )}
+                      </label>
+
+                      <label className="field">
+                        <span className="field-label">Rotating Proxy Pool (one URL per line)</span>
+                        <textarea
+                          className="mono"
+                          rows={5}
+                          placeholder={"http://user:pass@res1.example.com:8000\nhttp://user:pass@res2.example.com:8000"}
+                          value={vals.proxyPool ?? ""}
+                          disabled={!isAdmin}
+                          onChange={(e) =>
+                            setVals((c) => ({ ...c, proxyPool: e.target.value }))
+                          }
+                          style={{ width: "100%", fontSize: 12.5 }}
+                        />
+                        <span className="field-hint">
+                          Sharded BullMQ workers rotate across this pool automatically and fail over on blocks.
+                        </span>
+                      </label>
+
+                      <label className="field">
+                        <span className="field-label">Browserless / Remote CDP URL</span>
+                        <div className="row" style={{ gap: 8 }}>
+                          <input
+                            className="mono"
+                            style={{ flex: 1 }}
+                            placeholder="wss://chrome.browserless.io?token=…"
+                            value={vals.browserlessUrl ?? ""}
+                            disabled={!isAdmin}
+                            onChange={(e) => {
+                              setBrowserlessCheck(null);
+                              setVals((c) => ({ ...c, browserlessUrl: e.target.value }));
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="btn sm"
+                            onClick={() => void testBrowserless()}
+                            disabled={checkingBrowserless}
+                          >
+                            {checkingBrowserless ? "Checking…" : "Test connection"}
+                          </button>
+                        </div>
+                        <span className="field-hint">
+                          Remote Chromium endpoint. Leave blank to run local Patchright/Chromium in the Docker worker.
+                        </span>
+                        {browserlessCheck && (
+                          <div className="row mt-2" style={{ gap: 8 }}>
+                            <span
+                              className={`badge ${
+                                browserlessCheck.ok
+                                  ? "good"
+                                  : browserlessCheck.configured
+                                    ? "bad"
+                                    : "warn"
+                              }`}
+                            >
+                              {browserlessCheck.ok
+                                ? "Connected"
+                                : browserlessCheck.configured
+                                  ? "Failed"
+                                  : "Not configured"}
+                            </span>
+                            <span className="muted text-[12px]">
+                              {browserlessCheck.ok
+                                ? `${browserlessCheck.browserVersion ?? "Chromium"} · ${browserlessCheck.latencyMs ?? 0} ms (${browserlessCheck.endpoint})`
+                                : browserlessCheck.error}
+                            </span>
+                          </div>
+                        )}
+                      </label>
+                    </div>
+
+                    <div className="v-card-footer">
+                      <span>Credentials are stored securely and masked in logs.</span>
+                      <button
+                        type="button"
+                        className="btn primary sm"
+                        onClick={() => void saveSettings()}
+                        disabled={!isAdmin || savingSettings}
+                      >
+                        <IconCheck size={14} />
+                        {savingSettings ? "Saving…" : "Save"}
+                      </button>
+                    </div>
+                  </section>
+                )}
+
+                {section === "delivery" && <DeliveryTargets />}
+
+                {section === "schedules" && (
+                  <section className="card">
+                    <h2 className="card-title">Cron Schedules</h2>
+                    <p className="card-sub">
+                      Five-field cron expressions in UTC. Evaluated every minute by the worker.
+                    </p>
+
+                    {jobs === null || jobs.length === 0 ? (
+                      <p className="faint text-[13px]">No jobs registered yet.</p>
+                    ) : (
+                      <div className="tablecard">
+                        <div className="tablescroll">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>Job</th>
+                                <th style={{ width: "200px" }}>Cron (UTC)</th>
+                                <th style={{ width: "110px" }}>Enabled</th>
+                                <th style={{ width: "150px" }}>Last run</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {jobs.map((j) => (
+                                <tr key={j.name}>
+                                  <td>
+                                    <div className="cellmain">{j.label}</div>
+                                    <div className="cellsub mono">{j.name}</div>
+                                  </td>
+                                  <td>
+                                    <input
+                                      className="mono"
+                                      placeholder="0 */6 * * *"
+                                      value={j.cron ?? ""}
+                                      disabled={!isAdmin || savingJob === j.name}
+                                      onChange={(e) =>
+                                        setJobs((cur) =>
+                                          (cur ?? []).map((x) =>
+                                            x.name === j.name
+                                              ? { ...x, cron: e.target.value }
+                                              : x
+                                          )
+                                        )
+                                      }
+                                      onBlur={() => void saveJob(j, {})}
+                                    />
+                                  </td>
+                                  <td>
+                                    <label className="switch">
+                                      <input
+                                        type="checkbox"
+                                        checked={j.enabled}
+                                        disabled={!isAdmin || savingJob === j.name}
+                                        onChange={(e) =>
+                                          void saveJob(j, { enabled: e.target.checked })
+                                        }
+                                      />
+                                      <span>{j.enabled ? "On" : "Off"}</span>
+                                    </label>
+                                  </td>
+                                  <td className="faint text-[12px]">
+                                    {j.lastRunAt ? new Date(j.lastRunAt).toLocaleString() : "never"}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </section>
+                )}
+              </>
+            )}
+          </div>
+        </div>
       </div>
       <Toast toast={toast} />
     </>

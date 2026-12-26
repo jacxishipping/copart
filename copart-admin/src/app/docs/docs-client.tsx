@@ -1,6 +1,8 @@
 "use client";
 import Link from "next/link";
 import { useMemo, useState } from "react";
+import { ThemeToggle } from "@/components/ui";
+import { VercelMark } from "@/components/geist/primitives";
 import type { OpenApiOperation, OpenApiParam } from "@/lib/openapi";
 
 type SpecDoc = {
@@ -216,49 +218,63 @@ export function DocsClient({
   }
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "290px minmax(0, 1fr)", minHeight: "100vh" }}>
+    <div className="min-h-screen bg-[var(--bg)]">
+      <header className="v-header sticky top-0">
+        <div className="v-header-inner">
+          <div className="flex items-center gap-2.5">
+            <Link href={signedInEmail ? "/dashboard" : "/"} className="flex items-center text-[var(--fg)] hover:no-underline">
+              <VercelMark size={16} />
+            </Link>
+            <span className="text-[var(--line-strong)]">/</span>
+            <Link href={signedInEmail ? "/dashboard" : "/"} className="text-[13.5px] font-semibold text-[var(--fg)] hover:no-underline">
+              Copart
+            </Link>
+            <span className="text-[var(--line-strong)]">/</span>
+            <span className="text-[13.5px] text-[var(--fg-muted)]">API Docs</span>
+            <span className="badge neutral mono hidden sm:inline-flex">v{spec.info.version}</span>
+          </div>
+          <div className="spacer" />
+          <div className="flex items-center gap-2">
+            <a href="/api/v1/openapi.json" target="_blank" rel="noreferrer" className="btn ghost sm hidden sm:inline-flex">
+              OpenAPI
+            </a>
+            <a href="/api/graphql" target="_blank" rel="noreferrer" className="btn ghost sm hidden sm:inline-flex">
+              GraphQL
+            </a>
+            <ThemeToggle />
+            <Link href={signedInEmail ? "/dashboard" : "/"} className="btn primary sm">
+              {signedInEmail ? "Dashboard" : "Sign in"}
+            </Link>
+          </div>
+        </div>
+      </header>
+      <div className="mx-auto grid max-w-[1360px] grid-cols-1 md:grid-cols-[290px_minmax(0,1fr)]">
       <aside
         style={{
-          borderRight: "1px solid var(--border)",
+          borderRight: "1px solid var(--line)",
           padding: 16,
           overflowY: "auto",
           position: "sticky",
-          top: 0,
-          height: "100vh",
-          background: "var(--surface)",
+          top: "var(--header-h)",
+          height: "calc(100vh - var(--header-h))",
+          background: "var(--surface-1)",
         }}
       >
         <div style={{ marginBottom: 14 }}>
-          <strong style={{ fontSize: 15 }}>Copart REST API</strong>
+          <strong style={{ fontSize: 14.5 }}>REST &amp; Realtime Reference</strong>
           <div className="faint" style={{ fontSize: 11.5 }}>
-            v{spec.info.version} · OpenAPI 3.1
+            OpenAPI 3.1 · GraphQL · MCP · SSE
           </div>
           <div className="row" style={{ gap: 6, marginTop: 10, flexWrap: "wrap" }}>
-            <Link href={signedInEmail ? "/api-keys" : "/"} className="btn ghost sm">
+            <Link href={signedInEmail ? "/api-keys" : "/"} className="btn sm">
               {signedInEmail ? "API Keys" : "Sign in"}
             </Link>
-            <a
-              href="/api/v1/openapi.json"
-              target="_blank"
-              rel="noreferrer"
-              className="btn ghost sm"
-            >
-              OpenAPI
-            </a>
             <a
               href="/api/v1/postman.json"
               download="copart-api.postman_collection.json"
               className="btn ghost sm"
             >
               Postman
-            </a>
-            <a
-              href="/api/graphql"
-              target="_blank"
-              rel="noreferrer"
-              className="btn ghost sm"
-            >
-              GraphQL
             </a>
             <a
               href="/api/mcp"
@@ -527,6 +543,7 @@ export function DocsClient({
           </div>
         )}
       </main>
+      </div>
     </div>
   );
 }

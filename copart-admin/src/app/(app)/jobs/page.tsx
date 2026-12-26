@@ -291,14 +291,7 @@ export default function JobsPage() {
           </div>
         </div>
 
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
-            gap: 12,
-            marginBottom: 20,
-          }}
-        >
+        <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
           {JOBS.map((j) => {
             const active = runs.find(
               (r) =>
@@ -306,23 +299,26 @@ export default function JobsPage() {
                 (r.status === "queued" || r.status === "running")
             );
             return (
-              <div className="card" key={j.name}>
-                <div
-                  className="row"
-                  style={{ justifyContent: "space-between", marginBottom: 4 }}
-                >
-                  <strong style={{ fontSize: 13.5 }}>{j.label}</strong>
-                  <span className={"badge plain " + (j.impact === "heavy" ? "warn" : "neutral")}>
-                    {j.impact}
-                  </span>
+              <div className="card flex flex-col justify-between" key={j.name}>
+                <div>
+                  <div
+                    className="row"
+                    style={{ justifyContent: "space-between", marginBottom: 6 }}
+                  >
+                    <strong style={{ fontSize: 14 }}>{j.label}</strong>
+                    <span className={"badge plain " + (j.impact === "heavy" ? "warn" : "neutral")}>
+                      {j.impact}
+                    </span>
+                  </div>
+                  <p
+                    className="muted"
+                    style={{ fontSize: 12.5, margin: "0 0 14px", minHeight: 36 }}
+                  >
+                    {j.desc}
+                  </p>
                 </div>
-                <p
-                  className="muted"
-                  style={{ fontSize: 12.5, margin: "0 0 14px", minHeight: 34 }}
-                >
-                  {j.desc}
-                </p>
 
+                <div>
                 {/* Schedule is set on the Settings page; show it here so a
                     "why did nothing run" question answers itself. */}
                 <div className="job-sched">
@@ -369,6 +365,7 @@ export default function JobsPage() {
                       {duration(active.startedAt, null)}
                     </span>
                   )}
+                </div>
                 </div>
               </div>
             );

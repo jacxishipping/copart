@@ -1013,10 +1013,14 @@ export default function CatalogPage() {
                 )}
               </span>
               <div className="spacer" />
-              <div className="row" style={{ gap: 6, marginRight: 8 }}>
+              <div className="inline-flex items-center rounded-md border border-[var(--line-strong)] bg-[var(--bg)] p-0.5 mr-2">
                 <button
                   type="button"
-                  className={`btn sm ${viewMode === "table" ? "primary" : "ghost"}`}
+                  className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                    viewMode === "table"
+                      ? "bg-[var(--surface-2)] text-[var(--fg)]"
+                      : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                  }`}
                   onClick={() => setViewMode("table")}
                   aria-pressed={viewMode === "table"}
                 >
@@ -1024,7 +1028,11 @@ export default function CatalogPage() {
                 </button>
                 <button
                   type="button"
-                  className={`btn sm ${viewMode === "grid" ? "primary" : "ghost"}`}
+                  className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer ${
+                    viewMode === "grid"
+                      ? "bg-[var(--surface-2)] text-[var(--fg)]"
+                      : "text-[var(--fg-muted)] hover:text-[var(--fg)]"
+                  }`}
                   onClick={() => setViewMode("grid")}
                   aria-pressed={viewMode === "grid"}
                 >
@@ -1110,7 +1118,7 @@ export default function CatalogPage() {
                           )}
                           <div className="lot-card-badges">
                             {cd && <span className={`badge ${cd.tone}`}>{cd.label}</span>}
-                            {Number(r.buyNow) > 0 && <span className="badge ok">Buy Now {money(r.buyNow)}</span>}
+                            {Number(r.buyNow) > 0 && <span className="badge good">Buy Now {money(r.buyNow)}</span>}
                             {r.lotNumber.startsWith("iaai-") && <span className="badge warn">IAAI</span>}
                           </div>
                         </div>
@@ -1717,7 +1725,7 @@ function LotDrawer({
                 imageCount is the scraper's own tally and can disagree. */}
             Images ({imgs.length || (L.imageCount ?? 0)})
             {archivedImgs.length > 0 && (
-              <span className="badge ok" style={{ marginLeft: 8 }}>R2 CDN</span>
+              <span className="badge good" style={{ marginLeft: 8 }}>R2 CDN</span>
             )}
           </div>
           {imgs.length === 0 ? (

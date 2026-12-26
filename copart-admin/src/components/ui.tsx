@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { toast as sonnerToast } from "sonner";
 import {
   IconAlert,
   IconCheck,
@@ -22,7 +23,9 @@ export function EmptyState({
 }) {
   return (
     <div className="empty">
-      <IconInbox className="empty-mark" size={34} />
+      <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--line-strong)] bg-[var(--surface-2)] text-[var(--fg-muted)]">
+        <IconInbox size={18} />
+      </div>
       <strong>{title}</strong>
       {hint && <p>{hint}</p>}
       {action && <div style={{ marginTop: 14 }}>{action}</div>}
@@ -47,48 +50,36 @@ export function Alert({
   );
 }
 
-/* ------------------------------------------------------------------ toast */
-
-const TOAST_MS = 4200;
+/* ------------------------------------------------------------------ toast (Sonner) */
 
 export function useToast() {
-  const [toast, setToast] = useState<{ t: "ok" | "err"; m: string } | null>(
-    null
-  );
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [toast, setToast] = useState<{ t: "ok" | "err"; m: string } | null>(null);
 
-  function show(t: "ok" | "err", m: string) {
-    if (timer.current) clearTimeout(timer.current);
+  const show = useCallback((t: "ok" | "err", m: string) => {
     setToast({ t, m });
-    timer.current = setTimeout(() => setToast(null), TOAST_MS);
-  }
-  function clear() {
-    if (timer.current) clearTimeout(timer.current);
-    setToast(null);
-  }
+    if (t === "err") {
+      sonnerToast.error(m);
+    } else {
+      sonnerToast.success(m);
+    }
+  }, []);
 
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    []
-  );
+  const clear = useCallback(() => {
+    setToast(null);
+    sonnerToast.dismiss();
+  }, []);
 
   return { toast, show, clear };
 }
 
-export function Toast({ toast }: { toast: { t: "ok" | "err"; m: string } | null }) {
-  if (!toast) return null;
-  return (
-    <div className={"toast" + (toast.t === "err" ? " err" : "")} role="status">
-      {toast.m}
-    </div>
-  );
+/** Global Sonner <ToasterProvider /> in root layout renders toasts; kept as no-op for backwards compatibility. */
+export function Toast({ toast: _toast }: { toast: { t: "ok" | "err"; m: string } | null }) {
+  void _toast;
+  return null;
 }
 
 /* --------------------------------------------------------------- skeleton */
 
-/** Skeleton table body: matches real row height so nothing jumps on load. */
 export function SkeletonRows({
   rows = 8,
   cols,
@@ -118,8 +109,6 @@ export function SkeletonRows({
 
 type Theme = "dark" | "light";
 
-/** Theme lives on <html data-theme>; SSR renders dark and the client
- *  reconciles before paint via the inline script in the root layout. */
 export function ThemeToggle() {
   const [theme, setTheme] = useState<Theme>("dark");
 
@@ -132,31 +121,29 @@ export function ThemeToggle() {
     const next: Theme = theme === "dark" ? "light" : "dark";
     setTheme(next);
     document.documentElement.dataset.theme = next;
+    document.documentElement.classList.toggle("dark", next === "dark");
     try {
       localStorage.setItem("copart-theme", next);
     } catch {
-      /* private mode: the choice just won't persist */
+      /* private mode */
     }
   }
 
   return (
     <button
+      type="button"
       className="btn ghost icon"
       onClick={flip}
-      title={theme === "dark" ? "Switch to light" : "Switch to dark"}
+      title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
       aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
     >
-      {theme === "dark" ? <IconSun size={16} /> : <IconMoon size={16} />}
+      {theme === "dark" ? <IconSun size={15} /> : <IconMoon size={15} />}
     </button>
   );
 }
 
 /* ------------------------------------------------------------ modal sheet */
 
-/**
- * Accessible drawer shell: Escape closes, focus moves in on open and returns
- * to the trigger on close, and the backdrop is inert to screen readers.
- */
 export function Drawer({
   title,
   sub,
@@ -193,7 +180,6 @@ export function Drawer({
         onClose();
         return;
       }
-      // aria-modal="true" promises the rest of the page is inert; keep Tab inside.
       if (e.key !== "Tab") return;
       const items = focusables();
       if (items.length === 0) {
@@ -240,11 +226,12 @@ export function Drawer({
             {sub && <div className="sub">{sub}</div>}
           </div>
           <button
+            type="button"
             className="btn ghost icon drawer-close"
             onClick={onClose}
             aria-label="Close"
           >
-            <IconX size={17} />
+            <IconX size={16} />
           </button>
         </div>
         {children}

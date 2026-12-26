@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
 import { Alert } from "@/components/ui";
 
 export default function LoginForm() {
@@ -32,14 +33,15 @@ export default function LoginForm() {
   }
 
   return (
-    <form onSubmit={submit} noValidate>
+    <form onSubmit={submit} noValidate className="space-y-4">
       <div className="field">
-        <label htmlFor="email">Email</label>
+        <label htmlFor="email">Email Address</label>
         <input
           id="email"
           type="email"
           autoComplete="username"
           autoFocus
+          placeholder="you@company.com"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           required
@@ -49,47 +51,45 @@ export default function LoginForm() {
 
       <div className="field">
         <label htmlFor="password">Password</label>
-        <div style={{ position: "relative" }}>
+        <div className="relative">
           <input
             id="password"
             type={show ? "text" : "password"}
             autoComplete="current-password"
+            placeholder="••••••••••••"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
             aria-invalid={err ? true : undefined}
-            style={{ paddingRight: 58 }}
+            style={{ paddingRight: 42 }}
           />
           <button
             type="button"
-            className="linkbtn"
+            className="btn ghost icon"
             onClick={() => setShow((v) => !v)}
             style={{
               position: "absolute",
-              right: 4,
+              right: 3,
               top: "50%",
               transform: "translateY(-50%)",
             }}
             aria-label={show ? "Hide password" : "Show password"}
           >
-            {show ? "Hide" : "Show"}
+            {show ? <EyeOff size={15} /> : <Eye size={15} />}
           </button>
         </div>
       </div>
 
-      {err && (
-        <div style={{ marginBottom: 12 }}>
-          <Alert tone="err">{err}</Alert>
-        </div>
-      )}
+      {err && <Alert tone="err">{err}</Alert>}
 
       <button
         type="submit"
-        className="btn primary"
-        style={{ width: "100%", minHeight: 38 }}
+        className="btn primary w-full"
+        style={{ minHeight: 40 }}
         disabled={busy}
       >
-        {busy ? "Signing in…" : "Sign in"}
+        {busy ? "Signing in…" : "Continue"}
+        {!busy && <ArrowRight size={14} />}
       </button>
     </form>
   );
