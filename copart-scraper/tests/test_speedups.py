@@ -217,6 +217,36 @@ class TestScraperSpeedups(unittest.TestCase):
         self.assertEqual(p3, {"server": "socks5://10.0.0.1:1080"})
         self.assertIsNone(parse_playwright_proxy(""))
 
+    def test_challenge_escalate_is_single_flight_and_deduplicated(self):
+        from copart.challenges import ChallengeSolver
+
+        class FakeBrowser:
+            def __init__(self):
+                self.restarts = 0
+
+            async def restart(self, proxy_url=None):
+                self.restarts += 1
+                await asyncio.sleep(0.02)
+
+        async def run():
+            s = Settings(cf_block_restarts=6)
+            b = FakeBrowser()
+            solver = ChallengeSolver(s, browser=b)
+            # Shorten cool-off in test by monkeypatching random.uniform? Instead just
+            # test 24 concurrent callers — 1 runs, 23 deduplicate immediately.
+            import unittest.mock as mock
+            with mock.patch("copart.challenges.asyncio.sleep", new=mock.AsyncMock()):
+                results = await asyncio.gather(
+                    *(solver.escalate(f"api 403 lot-{i}") for i in range(24))
+                )
+            return results, solver.restarts, b.restarts
+
+        results, solver_restarts, browser_restarts = asyncio.run(run())
+        self.assertEqual(results.count(True), 1)
+        self.assertEqual(results.count(False), 23)
+        self.assertEqual(solver_restarts, 1)
+        self.assertEqual(browser_restarts, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import time
 from typing import Optional
 
 from .config import Settings
@@ -87,6 +88,9 @@ class ChallengeSolver:
         self.browser = browser
         self.proxy_rotator = proxy_rotator
         self.restarts = 0
+        self._escalate_lock = asyncio.Lock()
+        self._last_escalate_ts: float = 0.0
+        self._dedupe_window_s: float = 15.0
 
     # ------------------------------------------------------------------
     async def wait_out(self, page, max_ms: Optional[int] = None) -> bool:
@@ -113,21 +117,38 @@ class ChallengeSolver:
         return not looks_like_challenge(await page.title(), await page.content())
 
     # ------------------------------------------------------------------
-    async def escalate(self, reason: str) -> None:
-        """Rotate identity and restart the browser to get a fresh TLS/JA4."""
-        self.restarts += 1
-        if self.restarts > self.settings.cf_block_restarts:
-            raise RuntimeError(
-                f"challenge persists after {self.settings.cf_block_restarts} escalations: {reason}"
-            )
-        log.warning("escalating challenge (%s) restart=%d", reason, self.restarts)
-        next_proxy = None
-        if self.proxy_rotator and self.proxy_rotator.enabled:
-            next_proxy = await self.proxy_rotator.rotate()
-        if self.browser:
-            await self.browser.restart(proxy_url=next_proxy)
+    async def escalate(self, reason: str) -> bool:
+        """Single-flight identity rotation + browser restart with cooldown deduplication.
+
+        Returns True if a restart actually ran, or False if a sibling coroutine
+        already escalated within the deduplication window (preventing 24 concurrent
+        enrichment workers from burning all 6 restarts on a single 403 wave).
+        """
+        async with self._escalate_lock:
+            now = time.monotonic()
+            if self._last_escalate_ts > 0 and (now - self._last_escalate_ts) < self._dedupe_window_s:
+                log.debug("skipping duplicate escalation (%s); restarted %.1fs ago", reason, now - self._last_escalate_ts)
+                return False
+
+            self.restarts += 1
+            if self.restarts > self.settings.cf_block_restarts:
+                raise RuntimeError(
+                    f"challenge persists after {self.settings.cf_block_restarts} escalations: {reason}"
+                )
+            log.warning("escalating challenge (%s) restart=%d/%d", reason, self.restarts, self.settings.cf_block_restarts)
+            # Brief cool-off so Cloudflare's per-IP sliding window resets cleanly.
+            await asyncio.sleep(random.uniform(3.0, 6.0))
+            next_proxy = None
+            if self.proxy_rotator and self.proxy_rotator.enabled:
+                next_proxy = await self.proxy_rotator.rotate()
+            if self.browser:
+                await self.browser.restart(proxy_url=next_proxy)
+            self._last_escalate_ts = time.monotonic()
+            return True
 
     def reset_budget(self) -> None:
+        if self.restarts > 0:
+            log.info("challenge escalation budget reset after clean streak (was %d)", self.restarts)
         self.restarts = 0
 
     # ------------------------------------------------------------------

@@ -57,9 +57,24 @@ class Fetcher:
         self.rotator = rotator
         self._proxy_now = rotator.current()
         self._req_count = 0
+        self._clean_since_reset = 0
         self._page: Optional[Any] = None
         self._page_lock = asyncio.Lock()
         self.throttle = AdaptiveThrottle(settings.request_delay_s)
+
+    def _record_clean_response(self) -> None:
+        self.throttle.on_success()
+        self._clean_since_reset += 1
+        if self._clean_since_reset >= 40:
+            self._clean_since_reset = 0
+            self.solver.reset_budget()
+
+    async def _escalate(self, reason: str) -> None:
+        self._clean_since_reset = 0
+        restarted = await self.solver.escalate(reason)
+        if restarted:
+            async with self._page_lock:
+                self._page = None
 
     # ------------------------------------------------------------------
     async def _get_page(self):
@@ -95,11 +110,11 @@ class Fetcher:
                 if checkpoint:
                     ok = await self.solver.wait_out(page)
                     if not ok:
-                        await self.solver.escalate(f"challenge loop on {url}")
+                        await self._escalate(f"challenge loop on {url}")
                         continue
                 html = await page.content()
                 if looks_like_challenge(await page.title(), html):
-                    await self.solver.escalate(f"post-html challenge on {url}")
+                    await self._escalate(f"post-html challenge on {url}")
                     continue
                 return html
             except Exception as e:
@@ -171,7 +186,7 @@ class Fetcher:
                 text = result.get("text", "")
                 if status == 403 or "cf-mitigated" in text.lower():
                     self.throttle.on_throttle()
-                    await self.solver.escalate(f"api 403 {url}")
+                    await self._escalate(f"api 403 {url}")
                     continue
                 if status == 429:
                     self.throttle.on_throttle()
@@ -184,11 +199,11 @@ class Fetcher:
                     self.throttle.on_throttle()
                     log.warning("api challenged status=%s len=%d %s", status, len(text), url)
                     await asyncio.sleep(random.uniform(8, 15))
-                    await self.solver.escalate(f"api challenge body {url}")
+                    await self._escalate(f"api challenge body {url}")
                     continue
                 try:
                     parsed = json.loads(text)
-                    self.throttle.on_success()
+                    self._record_clean_response()
                     return parsed
                 except json.JSONDecodeError:
                     log.warning("api non-json status=%s len=%d", status, len(text))
@@ -197,6 +212,13 @@ class Fetcher:
             except Exception as e:
                 last_err = e
                 detail = str(e).splitlines()[0][:140]
+                if any(tok in detail for tok in ("Failed to fetch", "Target closed", "Execution context was destroyed")):
+                    async with self._page_lock:
+                        if self._page is not None and self._page.is_closed():
+                            self._page = None
+                    log.debug("api attempt=%d transient mid-restart %s (%s)", attempt + 1, url, detail)
+                    await asyncio.sleep(random.uniform(1.5, 3.5))
+                    continue
                 log.warning("api attempt=%d %s err=%s (%s)", attempt + 1, url, type(e).__name__, detail)
                 await asyncio.sleep(2 + attempt * 2)
         raise RuntimeError(f"api fetch failed: {url}: {last_err}")
@@ -236,7 +258,7 @@ class Fetcher:
                 text = result.get("text", "")
                 if status == 403:
                     self.throttle.on_throttle()
-                    await self.solver.escalate(f"post 403 {url}")
+                    await self._escalate(f"post 403 {url}")
                     continue
                 if status == 429:
                     self.throttle.on_throttle()
@@ -246,11 +268,11 @@ class Fetcher:
                     self.throttle.on_throttle()
                     log.warning("post challenged status=%s len=%d %s", status, len(text), url)
                     await asyncio.sleep(random.uniform(8, 15))
-                    await self.solver.escalate(f"post challenge body {url}")
+                    await self._escalate(f"post challenge body {url}")
                     continue
                 try:
                     parsed = json.loads(text)
-                    self.throttle.on_success()
+                    self._record_clean_response()
                     return parsed
                 except json.JSONDecodeError:
                     log.warning("post non-json status=%s len=%d", status, len(text))
@@ -259,6 +281,13 @@ class Fetcher:
             except Exception as e:
                 last_err = e
                 detail = str(e).splitlines()[0][:140]
+                if any(tok in detail for tok in ("Failed to fetch", "Target closed", "Execution context was destroyed")):
+                    async with self._page_lock:
+                        if self._page is not None and self._page.is_closed():
+                            self._page = None
+                    log.debug("post attempt=%d transient mid-restart %s (%s)", attempt + 1, url, detail)
+                    await asyncio.sleep(random.uniform(1.5, 3.5))
+                    continue
                 log.warning("post attempt=%d %s err=%s (%s)", attempt + 1, url, type(e).__name__, detail)
                 await asyncio.sleep(2 + attempt * 2)
         raise RuntimeError(f"page_post failed: {url}: {last_err}")
